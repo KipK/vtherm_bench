@@ -13,6 +13,7 @@ from dataclasses import asdict
 
 from .clock import SimClock
 from .event_queue import EventQueue, Priority
+from .ha_standins import RUNTIME_TIMER, SOFTWARE_TIMER
 from .programs import no_gains, outdoor_function
 from .recorder import Recorder
 from .sensor import IndoorSensor, OutdoorReading
@@ -40,6 +41,8 @@ class Simulation:
         self.outdoor_reading = OutdoorReading(spec.sensor)
         self.duration_s = float(spec.duration_s)
         self.handler = None
+        # Called after each handled event and each startup step (the runtime runs its queued tasks there).
+        self.after_event_hooks: list = []
         self.thermostat: VtThermostat | None = None
         self.scheduler: CycleScheduler | None = None
 
@@ -59,35 +62,51 @@ class Simulation:
 
     # -- run -------------------------------------------------------------------------------------------------------
     def run(self) -> dict:
-        spec = self.spec
         cpu0, wall0 = time.process_time(), time.perf_counter()
         with self.clock.patched_time():
-            initial = spec.setpoint.initial_c
-            self.plant.init_steady(initial, self.outdoor(0.0), self.gains(0.0))
-            self.plant.switch_on = False
-            handler = self.handler = self.adapter.create_handler(self, spec)
-            heat, cool, off = handler.hvac_modes
-            thermostat = self.thermostat = VtThermostat(
-                self, self.sensor, self.outdoor_reading, heat if spec.sign > 0 else cool, off)
-            thermostat.target = initial
-            thermostat.handler = handler
-            scheduler = self.scheduler = CycleScheduler(self, spec.actuator.cycle_min, off)
-            thermostat.scheduler = scheduler
-            handler.attach(thermostat, scheduler)
-            thermostat.publish(0.0, self.sensor.quantise(self.plant.air))
-            thermostat.ext_value = self.outdoor_reading(self.outdoor(0.0))
-            schedule_program_events(self.queue, spec)
-            self.queue.push(self.sensor.sampling_phase_s, Priority.SENSOR, "sensor")
-            # VT startup: the periodic control timer, update_states, a recalculation, on_state_changed.
-            thermostat.start_cycle_timer()
-            thermostat.update_states()
-            thermostat.recalculate()
-            handler.on_state_changed()
-            self._loop()
-            self.advance_plant(self.duration_s)
-            self.clock.t = self.duration_s
+            try:
+                self._run()
+            finally:
+                if self.handler is not None and hasattr(self.handler, "finish"):
+                    self.handler.finish()
         cpu, wall = time.process_time() - cpu0, time.perf_counter() - wall0
         return self._record(cpu, wall)
+
+    def _after_event(self) -> None:
+        for hook in self.after_event_hooks:
+            hook()
+
+    def _run(self) -> None:
+        spec = self.spec
+        initial = spec.setpoint.initial_c
+        self.plant.init_steady(initial, self.outdoor(0.0), self.gains(0.0))
+        self.plant.switch_on = False
+        handler = self.handler = self.adapter.create_handler(self, spec)
+        heat, cool, off = handler.hvac_modes
+        thermostat = self.thermostat = VtThermostat(
+            self, self.sensor, self.outdoor_reading, heat if spec.sign > 0 else cool, off)
+        thermostat.target = initial
+        thermostat.handler = handler
+        scheduler = self.scheduler = CycleScheduler(self, spec.actuator.cycle_min, off)
+        thermostat.scheduler = scheduler
+        handler.attach(thermostat, scheduler)
+        self._after_event()
+        thermostat.publish(0.0, self.sensor.quantise(self.plant.air))
+        thermostat.ext_value = self.outdoor_reading(self.outdoor(0.0))
+        thermostat.ext_time = 0.0
+        schedule_program_events(self.queue, spec)
+        self.queue.push(self.sensor.sampling_phase_s, Priority.SENSOR, "sensor")
+        # VT startup: the periodic control timer (entity added), then the end of VT's startup:
+        # update_states (recalculation, forced control, on_state_changed), a recalculation, and the handler's
+        # own startup (its periodic timer).
+        thermostat.start_cycle_timer()
+        thermostat.update_states()
+        thermostat.recalculate()
+        handler.startup()
+        self._after_event()
+        self._loop()
+        self.advance_plant(self.duration_s)
+        self.clock.t = self.duration_s
 
     def _loop(self) -> None:
         queue, thermostat, scheduler, handler = self.queue, self.thermostat, self.scheduler, self.handler
@@ -95,12 +114,19 @@ class Simulation:
             t, _priority, _seq, kind, data = queue.pop()
             if t > self.duration_s:
                 break
+            if kind == SOFTWARE_TIMER:
+                self.clock.t = t
+                data.fire()
+                self._after_event()
+                continue
             self.advance_plant(t)
             self.clock.t = t
             if kind == "sensor":
                 thermostat.on_sensor(t)
             elif kind == "algorithm_timer":
                 handler.on_timer(t, data)
+            elif kind == RUNTIME_TIMER:
+                data.fire()
             elif kind == "vt_cycle_timer":
                 thermostat.on_cycle_timer(t, data)
             elif kind == "switch_edge":
@@ -113,6 +139,7 @@ class Simulation:
                 pass
             else:  # pragma: no cover
                 raise ValueError(f"unknown event kind '{kind}'")
+            self._after_event()
 
     def _record(self, cpu: float, wall: float) -> dict:
         spec = self.spec

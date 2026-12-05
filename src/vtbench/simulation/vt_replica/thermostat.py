@@ -6,9 +6,11 @@
   hvac_mode, power_shedding=False, off_reason=None)``;
 - ``update_states()`` on a setpoint or mode change: ``recalculate()``, ``control_heating(force=True)``, then the
   handler's ``on_state_changed()``;
-- the VT periodic control timer (every cycle) calls ``control_heating(force=False)``.
+- the VT periodic control timer (every cycle) calls ``control_heating(force=False)`` with its timestamp.
 
-The algorithm handler (``control_heating``, ``on_state_changed``, its own timers) is given by the algorithm adapter.
+The algorithm handler (``calculate`` for the positional recalculation, ``control_heating``, ``on_state_changed``,
+``startup``, its own timers) is given by the algorithm adapter: either the product's handler driven through the
+plugin contract (``vt_replica/runtime.py``), or a bench replica of it.
 """
 
 from __future__ import annotations
@@ -43,6 +45,7 @@ class VtThermostat:
         self.pub_time: float | None = None
         self.pub_id = None
         self.ext_value: float | None = None
+        self.ext_time: float | None = None    # time of the last outdoor value change
         self.cycle_timer_gen = 0
 
     # -- measurements ----------------------------------------------------------------------------------------------
@@ -70,6 +73,7 @@ class VtThermostat:
             self.handler.control_heating(force=False)
         if new_ext != self.ext_value:
             self.ext_value = new_ext
+            self.ext_time = t
             self.recalculate()
             self.handler.control_heating(force=False)
         sim.queue.push(t + self.sensor.sampling_s, Priority.SENSOR, "sensor")
@@ -112,6 +116,6 @@ class VtThermostat:
     def on_cycle_timer(self, t: float, gen: int) -> None:
         if gen != self.cycle_timer_gen:
             return
-        self.handler.control_heating(force=False)
+        self.handler.control_heating(force=False, timestamp=self.sim.clock.wall_datetime(t))
         self.sim.queue.push(t + self.scheduler.cycle_min * 60.0, Priority.VT_CYCLE_TIMER, "vt_cycle_timer",
                             self.cycle_timer_gen)

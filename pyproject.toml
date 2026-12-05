@@ -17,5 +17,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# The venv mirrors the SmartPI test environment; its Home Assistant pytest plugin is not used here.
-addopts = "-p no:pytest_homeassistant"
+# The venv mirrors the SmartPI test environment; its Home Assistant pytest plugin is not used here, and respx would
+# import httpx before Home Assistant aliases it.
+addopts = "-p no:pytest_homeassistant -p no:respx"

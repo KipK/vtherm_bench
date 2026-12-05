@@ -23,9 +23,15 @@ def _print(message: str) -> None:
 
 
 def cmd_validate(args) -> int:
+    from .algorithms import get_adapter
+
     description = load_description(args.bench)
+    try:
+        get_adapter(description.algorithm).options(description.algorithm_options, description.handler)
+    except ValueError as err:
+        raise DescriptionError(str(err)) from err
     _print(f"{description.name}: valid ({len(description.arms)} arms, reference {description.reference_arm}, "
-           f"algorithm {description.algorithm})")
+           f"algorithm {description.algorithm}, handler {description.handler})")
     return 0
 
 

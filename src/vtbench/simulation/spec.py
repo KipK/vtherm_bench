@@ -114,6 +114,10 @@ class RunSpec:
     # and records a trace point. Kept only to reproduce old results bit for bit.
     queue_marks_s: tuple[float, ...] = ()
     algorithm_options: dict[str, Any] = field(default_factory=dict)
+    # How the algorithm is driven: "product" (the arm's own handler through the plugin contract) or a bench replica
+    # named by the adapter (for example "legacy_bench_replica").
+    handler: str = "product"
+    start_local: str = "06:00"                  # local clock time at t = 0
 
     @property
     def run_id(self) -> str:

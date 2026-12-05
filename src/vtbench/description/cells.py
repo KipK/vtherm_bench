@@ -84,4 +84,6 @@ def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
         streams=streams,
         queue_marks_s=tuple(float(h) * HOUR_S for h in cell.legacy.get("queue_marks_h", [])),
         algorithm_options=dict(description.algorithm_options),
+        handler=description.handler,
+        start_local=description.start_local,
     )

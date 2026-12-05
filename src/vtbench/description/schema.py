@@ -15,6 +15,9 @@ import yaml
 
 DESCRIPTION_FILE_NAME = "bench.yaml"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
+# How the arms are driven: the product's own handler through the plugin contract, unless the bench names a replica
+# of its algorithm adapter (``legacy_bench_replica`` for the old bench chain).
+DEFAULT_HANDLER = "product"
 
 
 class DescriptionError(Exception):
@@ -73,6 +76,7 @@ class BenchDescription:
     duration_h: float | None = None
     start_local: str = "06:00"
     algorithm_options: dict = field(default_factory=dict)
+    handler: str = DEFAULT_HANDLER
 
     @property
     def folder(self) -> Path:
@@ -140,7 +144,7 @@ def load_description(target: Path) -> BenchDescription:
     top = _check_keys(
         str(path), data,
         required={"name", "question", "algorithm", "source", "arms", "reference_arm"},
-        optional={"dependencies", "cells", "seeds", "duration_h", "clock", "algorithm_options"},
+        optional={"dependencies", "cells", "seeds", "duration_h", "clock", "algorithm_options", "handler"},
     )
     arms: dict[str, ArmSpec] = {}
     arms_data = top["arms"]
@@ -194,6 +198,7 @@ def load_description(target: Path) -> BenchDescription:
         duration_h=float(duration_h) if duration_h is not None else None,
         start_local=str(clock.get("start_local", "06:00")),
         algorithm_options=dict(options),
+        handler=_check_name("handler", top.get("handler", DEFAULT_HANDLER)),
     )
 
 

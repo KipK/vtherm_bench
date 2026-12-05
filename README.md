@@ -43,13 +43,18 @@ vtbench diff-traces <old runs/KEY.json> <new run dir>
 `run` puts the arm snapshot and the dependency import roots first on the import path; set `OMP_NUM_THREADS=1`.
 A run of 288 simulated hours takes about 85 s.
 
+How an arm is driven (description field `handler`): `product` (default) creates the arm's own plugin handler with
+its `vtherm_api` factory and drives it through the plugin contract with a simulated VT thermostat runtime and Home
+Assistant stand-ins; `legacy_bench_replica` reproduces the old bench chain (SmartPI built by the bench, handler
+replica). What is product code and what is simulated: `docs/smartpi_adapter.md`.
+
 ## Layout
 
 - `catalog/`: named physical components (plants, emitters, sensors, actuators), YAML.
 - `src/vtbench/simulation/`: the engine (clock, event queue, thermal plant, emitter delay line, sensor, programs,
-  timed events, VT replica, event loop, recorder).
-- `src/vtbench/algorithms/`: algorithm adapters; `smartpi.py` holds every private SmartPI name
-  (`docs/smartpi_adapter.md`).
+  timed events, VT replica and thermostat runtime, Home Assistant stand-ins, event loop, recorder).
+- `src/vtbench/algorithms/`: algorithm adapters; `product_handler.py` drives a plugin handler through the contract;
+  `smartpi.py` holds every private SmartPI name (`docs/smartpi_adapter.md`).
 - `docs/legacy_names.md`: codes of the old bench chain and their names here.
 
 Tests: `~/.venvs/vtbench/bin/python -m pytest -q`.

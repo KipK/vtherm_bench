@@ -14,6 +14,10 @@ from typing import Any, NamedTuple
 class Priority:
     """Order of simultaneous events (lower first)."""
 
+    # Deferred software action of the runtime (a debounced store write); does not advance the plant. First at its
+    # instant: a control falling at exactly the same simulated time (an artefact of the exact clock) must not re-arm
+    # the debounce before the write.
+    SOFTWARE = -1
     PROGRAM = 0            # setpoint changes and other programmed events of the cell
     SENSOR = 1             # internal sample of the indoor sensor
     VT_CYCLE_TIMER = 1.5   # VT periodic control timer (registered at entity add, before the algorithm timer)
