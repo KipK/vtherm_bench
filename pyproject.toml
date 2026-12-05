@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vtbench"
+version = "0.1.0"
+description = "Closed-loop simulation bench for Versatile Thermostat proportional algorithms"
+requires-python = ">=3.13"
+dependencies = ["numpy", "pyyaml"]
+
+[project.scripts]
+vtbench = "vtbench.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The venv mirrors the SmartPI test environment; its Home Assistant pytest plugin is not used here.
+addopts = "-p no:pytest_homeassistant"
