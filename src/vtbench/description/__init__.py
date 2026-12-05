@@ -3,6 +3,7 @@
 from .schema import (
     ArmSpec,
     BenchDescription,
+    CellSpec,
     DependencySpec,
     DescriptionError,
     find_description,
@@ -12,6 +13,7 @@ from .schema import (
 __all__ = [
     "ArmSpec",
     "BenchDescription",
+    "CellSpec",
     "DependencySpec",
     "DescriptionError",
     "find_description",

@@ -1,0 +1,12 @@
+# Rooms with their heater. Two-node rooms: air node and mass node (walls, furniture).
+# a (C/min at full power) = 60 * heater_power_w / air_capacity; steady loss conductance = air_outdoor +
+# air_mass * mass_outdoor / (air_mass + mass_outdoor).
+two_node_slow_heavy_walls:
+  kind: two_node
+  heater_power_w: 1500.0
+  air_capacity_j_per_c: 2430000.0
+  mass_capacity_j_per_c: 26000000.0
+  air_mass_w_per_c: 120.0
+  air_outdoor_w_per_c: 7.1
+  mass_outdoor_w_per_c: 13.3
+  note: slow room with heavy walls; a 0.037 C/min at full power, early passive b 4.5e-4 /min

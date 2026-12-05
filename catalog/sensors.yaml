@@ -1,0 +1,12 @@
+# Indoor sensors. The outdoor value given to the algorithm is quantised to outdoor_quantum_c and rounded to
+# outdoor_decimals.
+precise_0p01_noise_0p02_heartbeat_10min:
+  sampling_s: 10.0
+  quantum_c: 0.01
+  noise_half_width_c: 0.02
+  report_delta_c: 0.01
+  min_interval_s: 30.0
+  heartbeat_s: 600.0
+  outdoor_quantum_c: 0.01
+  outdoor_decimals: 1
+  note: 0.01 C reported on each change, at most every 30 s, uniform noise +-0.02 C, heartbeat 10 min

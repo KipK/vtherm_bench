@@ -42,6 +42,23 @@ class DependencySpec:
 
 
 @dataclass(frozen=True)
+class CellSpec:
+    """One cell: catalog names of the components, programs and start state (resolved by ``cells.run_spec``)."""
+
+    name: str
+    plant: str
+    emitter: str
+    sensor: str
+    actuator: str
+    outdoor: dict
+    setpoint: dict
+    mode: str = "HEAT"
+    start: dict = field(default_factory=dict)
+    legacy: dict = field(default_factory=dict)
+    note: str = ""
+
+
+@dataclass(frozen=True)
 class BenchDescription:
     path: Path
     name: str
@@ -51,6 +68,11 @@ class BenchDescription:
     arms: dict[str, ArmSpec]
     reference_arm: str
     dependencies: dict[str, DependencySpec] = field(default_factory=dict)
+    cells: dict[str, CellSpec] = field(default_factory=dict)
+    seeds: tuple[int, ...] = ()
+    duration_h: float | None = None
+    start_local: str = "06:00"
+    algorithm_options: dict = field(default_factory=dict)
 
     @property
     def folder(self) -> Path:
@@ -118,7 +140,7 @@ def load_description(target: Path) -> BenchDescription:
     top = _check_keys(
         str(path), data,
         required={"name", "question", "algorithm", "source", "arms", "reference_arm"},
-        optional={"dependencies"},
+        optional={"dependencies", "cells", "seeds", "duration_h", "clock", "algorithm_options"},
     )
     arms: dict[str, ArmSpec] = {}
     arms_data = top["arms"]
@@ -145,6 +167,19 @@ def load_description(target: Path) -> BenchDescription:
         spec = _check_keys(where, dep_data, required={"ref"}, optional={"import_root"})
         dependencies[dep_name] = DependencySpec(
             name=dep_name, ref=_ref(where, spec["ref"]), import_root=str(spec.get("import_root", ".")))
+    cells: dict[str, CellSpec] = {}
+    for cell_name, cell_data in (top.get("cells") or {}).items():
+        cells[cell_name] = _cell(cell_name, cell_data)
+    seeds = top.get("seeds") or []
+    if not isinstance(seeds, list) or not all(isinstance(s, int) and not isinstance(s, bool) for s in seeds):
+        raise DescriptionError("seeds: expected a list of integers")
+    duration_h = top.get("duration_h")
+    if duration_h is not None and (not isinstance(duration_h, (int, float)) or duration_h <= 0):
+        raise DescriptionError("duration_h: expected a positive number")
+    clock = _check_keys("clock", top.get("clock") or {}, set(), {"start_local"})
+    options = top.get("algorithm_options") or {}
+    if not isinstance(options, dict):
+        raise DescriptionError("algorithm_options: expected a mapping")
     return BenchDescription(
         path=path,
         name=_check_name("name", top["name"]),
@@ -154,4 +189,41 @@ def load_description(target: Path) -> BenchDescription:
         arms=arms,
         reference_arm=reference_arm,
         dependencies=dependencies,
+        cells=cells,
+        seeds=tuple(int(x) for x in seeds),
+        duration_h=float(duration_h) if duration_h is not None else None,
+        start_local=str(clock.get("start_local", "06:00")),
+        algorithm_options=dict(options),
     )
+
+
+CELL_REQUIRED = {"plant", "emitter", "sensor", "actuator", "outdoor", "setpoint"}
+CELL_OPTIONAL = {"mode", "start", "legacy", "note"}
+
+
+def _cell(name: str, data: Any) -> CellSpec:
+    where = f"cells.{name}"
+    _check_name(where, name)
+    spec = _check_keys(where, data, CELL_REQUIRED, CELL_OPTIONAL)
+    for key in ("plant", "emitter", "sensor", "actuator"):
+        if not isinstance(spec[key], str):
+            raise DescriptionError(f"{where}.{key}: expected a catalog name")
+    mode = str(spec.get("mode", "HEAT"))
+    if mode not in ("HEAT", "COOL"):
+        raise DescriptionError(f"{where}.mode: HEAT or COOL")
+    outdoor = _check_keys(f"{where}.outdoor", spec["outdoor"], set(), {"constant_c"})
+    if set(outdoor) != {"constant_c"}:
+        raise DescriptionError(f"{where}.outdoor: one program expected (constant_c)")
+    setpoint = _check_keys(f"{where}.setpoint", spec["setpoint"], {"daily"}, set())
+    if not isinstance(setpoint["daily"], list) or not setpoint["daily"]:
+        raise DescriptionError(f"{where}.setpoint.daily: expected a non-empty list")
+    for i, item in enumerate(setpoint["daily"]):
+        _check_keys(f"{where}.setpoint.daily[{i}]", item, {"at", "c"}, set())
+        if not isinstance(item["at"], str) or not isinstance(item["c"], (int, float)):
+            raise DescriptionError(f"{where}.setpoint.daily[{i}]: at is a quoted \"HH:MM\" text, c a number")
+    start = _check_keys(f"{where}.start", spec.get("start") or {}, set(), {"learning_start"})
+    legacy = _check_keys(f"{where}.legacy", spec.get("legacy") or {}, set(),
+                         {"noise_stream_key", "queue_marks_h", "note"})
+    return CellSpec(name=name, plant=spec["plant"], emitter=spec["emitter"], sensor=spec["sensor"],
+                    actuator=spec["actuator"], outdoor=dict(outdoor), setpoint=dict(setpoint), mode=mode,
+                    start=dict(start), legacy=dict(legacy), note=str(spec.get("note", "")))

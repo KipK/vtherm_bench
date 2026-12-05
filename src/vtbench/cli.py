@@ -10,9 +10,12 @@ import sys
 from pathlib import Path
 
 from .arms import SnapshotError, check_bench_isolation, prepare_bench_trees
+from .catalog import CatalogError
 from .config import ConfigError, load_config
 from .description import DescriptionError, load_description
 from .freeze import check_freeze, write_freeze
+
+DEV_RUNS = "unfrozen"      # runs folder of the single runs made outside a frozen lot
 
 
 def _print(message: str) -> None:
@@ -61,6 +64,33 @@ def cmd_freeze(args) -> int:
     return 0
 
 
+def cmd_run(args) -> int:
+    """One run in this process (development and identity checks; the lot runner comes later)."""
+    from .algorithms import get_adapter
+    from .description.cells import run_spec
+    from .simulation.execute import execute_run, use_import_path
+
+    description = load_description(args.bench)
+    config = load_config(args.config)
+    trees = prepare_bench_trees(description, config)
+    spec = run_spec(description, args.arm, args.cell, args.seed, args.hours)
+    out = args.out or (config.runs_dir / description.name / DEV_RUNS / spec.arm / spec.cell / f"seed_{spec.seed}")
+    use_import_path(trees.sys_path_for(args.arm))
+    record = execute_run(spec, get_adapter(description.algorithm), out)
+    _print(f"{spec.run_id}: {record['n_calc']} calculations, {record['wall_s']} s -> {out}")
+    return 0
+
+
+def cmd_diff_traces(args) -> int:
+    from .trace_diff import diff_run
+
+    result = diff_run(args.old, args.new)
+    for line in result.lines:
+        _print(line)
+    _print("IDENTICAL" if result.identical else "DIFFERENT")
+    return 0 if result.identical else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="vtbench", description=__doc__)
     parser.add_argument("--config", type=Path, default=None, help="machine configuration file")
@@ -76,6 +106,16 @@ def build_parser() -> argparse.ArgumentParser:
     bench_command("snapshot", cmd_snapshot, "build the arm and dependency snapshots, check import isolation")
     freeze = bench_command("freeze", cmd_freeze, "record the freeze, or check it with --check")
     freeze.add_argument("--check", action="store_true")
+    run = bench_command("run", cmd_run, "run one arm x cell x seed in this process")
+    run.add_argument("--arm", required=True)
+    run.add_argument("--cell", required=True)
+    run.add_argument("--seed", type=int, required=True)
+    run.add_argument("--hours", type=float, default=None, help="duration (default: duration_h of the bench)")
+    run.add_argument("--out", type=Path, default=None, help="output folder (default: the cache runs folder)")
+    diff = commands.add_parser("diff-traces", help="compare an old-chain run with a run of this tool, bit for bit")
+    diff.add_argument("old", type=Path, help="summary JSON of the old run (runs/<key>.json, traces/<key>.npz beside)")
+    diff.add_argument("new", type=Path, help="folder of the new run (trace.npz, record.json)")
+    diff.set_defaults(func=cmd_diff_traces)
     return parser
 
 
@@ -83,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (DescriptionError, ConfigError, SnapshotError, KeyError) as err:
+    except (DescriptionError, ConfigError, SnapshotError, CatalogError, KeyError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
 

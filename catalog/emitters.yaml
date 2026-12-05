@@ -1,0 +1,5 @@
+# Emitters: pure delay on the heater command, then a chain of distinct first-order lags.
+delay_70s_lag_520s:
+  delay_s: 70.0
+  lags_s: [520.0]
+  note: response first moment 590 s

@@ -1,0 +1,4 @@
+# Actuators. switch: one switch driven by the VT cycle scheduler.
+switch_cycle_10min:
+  kind: switch
+  cycle_min: 10.0
