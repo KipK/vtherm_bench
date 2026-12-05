@@ -141,3 +141,18 @@ def test_cycle_times_truncate():
     assert calculate_cycle_times(1.2, 10.0) == (600, 0, False)
     assert calculate_cycle_times(0.01, 10.0, min_on=30) == (0, 600, True)
     assert not math.isnan(calculate_cycle_times(0.0, 10.0)[0])
+
+
+def test_recorder_grid_takes_last_point_and_interpolates_energy():
+    from vtbench.simulation.recorder import Recorder
+
+    rec = Recorder()
+    rec.plant_point(30.0, 20.0, 19.0, 0.0, False)
+    rec.plant_point(60.0, 20.5, 19.0, 600.0, True)
+    rec.plant_point(60.0, 20.5, 21.0, 0.0, True)    # second event at the same time: the setpoint changed
+    rec.plant_point(150.0, 21.0, 21.0, 900.0, False)
+    g = rec.grid(180.0)
+    assert list(g["t"]) == [0.0, 60.0, 120.0, 180.0]
+    assert list(g["air"]) == [20.0, 20.5, 20.5, 21.0]
+    assert list(g["setpoint"]) == [19.0, 21.0, 21.0, 21.0]
+    assert list(g["energy_j"]) == [0.0, 600.0, 1200.0, 1500.0]

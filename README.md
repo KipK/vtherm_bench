@@ -34,6 +34,22 @@ cache_dir: ~/.cache/vtbench
 vtbench validate <bench>        # check the description file
 vtbench snapshot <bench>        # build the arm and dependency snapshots, check import isolation
 vtbench freeze <bench>          # record freeze.json; --check compares a fresh computation with it
+vtbench run <bench> --arm A --cell C --seed N [--hours H] [--out DIR]
+                                # one run in this process: trace.npz + record.json
+vtbench diff-traces <old runs/KEY.json> <new run dir>
+                                # bit-for-bit comparison with a run of the old bench chain
 ```
+
+`run` puts the arm snapshot and the dependency import roots first on the import path; set `OMP_NUM_THREADS=1`.
+A run of 288 simulated hours takes about 85 s.
+
+## Layout
+
+- `catalog/`: named physical components (plants, emitters, sensors, actuators), YAML.
+- `src/vtbench/simulation/`: the engine (clock, event queue, thermal plant, emitter delay line, sensor, programs,
+  timed events, VT replica, event loop, recorder).
+- `src/vtbench/algorithms/`: algorithm adapters; `smartpi.py` holds every private SmartPI name
+  (`docs/smartpi_adapter.md`).
+- `docs/legacy_names.md`: codes of the old bench chain and their names here.
 
 Tests: `~/.venvs/vtbench/bin/python -m pytest -q`.
