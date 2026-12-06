@@ -38,7 +38,7 @@ KEY_PACKAGES = ("numpy", "scipy", "homeassistant")
 EVALUATION_CODE = ("metrics/", "evaluation/")
 # Parts of the tool source that change neither a run nor an evaluation (command line, orchestration of the runs,
 # reports, checks, the reference measurement: its values enter the evaluation through the bench's references.json).
-OTHER_CODE = ("cli.py", "freeze.py", "trace_diff.py", "runner/", "report/", "reference.py")
+OTHER_CODE = ("cli.py", "freeze.py", "trace_diff.py", "runner/", "report/", "reference.py", "threads.py")
 CATALOG_KINDS = (("plants", "plant"), ("emitters", "emitter"), ("sensors", "sensor"), ("actuators", "actuator"))
 
 

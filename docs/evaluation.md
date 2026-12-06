@@ -26,15 +26,16 @@ Library (`src/vtbench/metrics/library.py`):
 
 | Function | Values |
 |---|---|
-| `model_accuracy` | time-averaged \|rel\| and signed rel of a published parameter against the plant truth, its noise (std), final rel, number of published changes |
-| `drift_time` | hours after a plant change until the published parameter stays within 10 % of the new truth, first entry, mean \|rel\| after |
-| `learning_timings` | hours to the first published learned value, to the end of the learning stage, to the first published response model (channel given by the bench); censored versions (never = run duration) |
+| `model_accuracy` | time-averaged \|rel\| and signed rel of a published parameter (`a`, `b`, `emitter_lag`) against the plant truth in force, its noise (std), final rel, number of published changes, share of the window where a value is published (the other values over that part) |
+| `drift_time` | hours after a plant change until the published parameter stays within 10 % of the new truth (`stay_censored_h`: the hours left when never), first entry, mean \|rel\| after |
+| `learning_timings` | hours to the first published learned value, to the end of the learning stage (`stage_ended` 1/0), to the first published response model (channel given by the bench); censored versions (never = run duration) |
 | `settled_regulation` | settled windows after setpoint changes: \|mean error\|, mean error, RMS, peak to peak, shell share, swing, slow crossings, command spread, Ki x integral drift (median over the windows), window count. Params for algorithms without these notions: `deadband` (record path or a number), `stage_end` (record path, or null: windows from `from_h`), `integral_terms: false` (Ki x integral values None) |
 | `comfort_grid_b` | in a time window: mean overshoot of the setpoint rises, steady error, median lateness, cut undershoot after guard cuts (`cut_state: null`: no cut values) |
 | `coefficient_tracking` | an applied or learned coefficient (`channel`, e.g. `calc.kext`) against a reference value (`reference`: a record path or a bench reference; defaults: `calc.kext` against `record.algorithm.reference.kext`, `calc.kint` against `reference.kint_fixed_point`): hours until it stays within `band` (default 20 %) of the reference (`settle_h`, None if outside at the end; `settle_censored_h` = run length then), min, max and final ratio, time-averaged \|ratio - 1\| (`abs_rel_mean`), the reference value; `others` (`{name: channel}`, default for `calc.kint`: `best_regulation`, `analytic`) add `reference_<name>`, `final_ratio_<name>`, `abs_rel_mean_<name>` |
 | `b_episode_counters` | passive (b) episodes of an estimator that logs them: windows seen and dropped, shares |
-| `pulse_comfort` | measurement pulses: count, depth above and below the setpoint, minutes above setpoint + 0.3 C (probe `pulses`, recorded by the benches that need it) |
-| `calibration_outcome` | calibration request: duration, outcome, pulses, what was applied (probe `calibration`, idem) |
+| `pulse_comfort` | measurement pulses (all, of the learning stage or of a calibration): count, heated, depth above and below the setpoint, minutes above setpoint + 0.3 C (probe `pulses`) |
+| `calibration_outcome` | calibration request: delay to its start, duration, outcome, pulses, what was applied (probe `calibration`) |
+| `kept_values_accuracy` | values kept by the start readings (a, b, emitter lag) against the truth in force when kept |
 
 Temperatures of the regulation and comfort metrics are signed by the demand (a COOL run is mirrored).
 

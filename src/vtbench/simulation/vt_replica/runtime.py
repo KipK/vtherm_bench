@@ -119,6 +119,9 @@ class ThermostatRuntime:
         self.power_manager = _InertManager()
         self.events: list[list] = []          # VT events sent by the plugin (send_event)
         self.state_writes = 0
+        # VT's entity attributes: the plugin writes its own keys into ``specific_states`` (update_attributes); the
+        # attributes are not published in the simulation.
+        self._attr_extra_state_attributes: dict[str, Any] = {"specific_states": {}}
         valve = thermostat.valve
         if valve is not None:
             # ThermostatOverValve attributes read by plugins (valve settings check of SmartPI)
@@ -285,7 +288,8 @@ class ThermostatRuntime:
         return True
 
     def update_custom_attributes(self) -> None:
-        """Published attributes are not simulated."""
+        """Published attributes are not simulated (``_attr_extra_state_attributes`` holds what the plugin writes into
+        its ``specific_states``; nothing reads it)."""
 
     def async_write_ha_state(self) -> None:
         self.state_writes += 1

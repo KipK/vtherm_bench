@@ -28,11 +28,11 @@ from pathlib import Path
 
 from ..arms import BenchTrees
 from ..config import MachineConfig
+from ..threads import THREAD_ENV
 from ..description import BenchDescription
 from ..evaluation.lot import ERROR_FILE, RECORD_FILE, TRACE_FILE, run_dir, write_json_atomic
 
 MEMORY_WATCH_S = 5.0             # period of the memory watch (the command line sets the floor and the worker count)
-THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 PROGRESS_FILE = "progress.jsonl"
 
 

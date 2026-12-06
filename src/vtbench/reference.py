@@ -56,11 +56,11 @@ from typing import Any, Callable
 import numpy as np
 
 from .hashing import sha256_json
+from .threads import THREAD_ENV
 
 REFERENCES_FILE = "references.json"
 REFERENCES_FORMAT = 1
 REFERENCE_CELL = "kint_reference"
-THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 METHOD_VERSION = 2                # part of the study key: raise it when the search or the values change meaning
 RUN_TIMEOUT_S = 1800.0            # a reference run (120 h, about 10 s) still running after this is recorded as failed
 TASK_FILE, RESULT_FILE, ERROR_FILE, LOG_FILE = "task.pickle", "result.json", "error.json", "run.log"

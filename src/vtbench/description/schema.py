@@ -71,7 +71,8 @@ class CellSpec:
     note: str = ""
     # Algorithm options of this cell (same keys as ``algorithm_options``), for example a configured starting value.
     options: dict = field(default_factory=dict)
-    # Timed service calls: (hour from the start, service name of the algorithm adapter, service data).
+    # Timed service calls: (hour from the start, service name of the algorithm adapter, service data, arms): ``arms``
+    # is the tuple of the arms that make the call, None for every arm.
     events: tuple = ()
     # Timed plant changes: (hour from the start, {factor name: factor}), factors relative to the catalog plant.
     plant_changes: tuple = ()
@@ -222,7 +223,7 @@ def load_description(target: Path) -> BenchDescription:
             name=dep_name, ref=_ref(where, spec["ref"]), import_root=str(spec.get("import_root", ".")))
     cells: dict[str, CellSpec] = {}
     for cell_name, cell_data in (top.get("cells") or {}).items():
-        cells[cell_name] = _cell(cell_name, cell_data)
+        cells[cell_name] = _cell(cell_name, cell_data, set(arms))
     seeds = top.get("seeds") or []
     if not isinstance(seeds, list) or not all(isinstance(s, int) and not isinstance(s, bool) for s in seeds):
         raise DescriptionError("seeds: expected a list of integers")
@@ -320,9 +321,10 @@ def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _events(where: str, data: Any) -> tuple[tuple, tuple]:
-    """Timed events of a cell: service calls ``{at_h, service, data?, note?}`` and plant changes
-    ``{at_h, plant: {factor: value}, note?}``. Returns (service calls, plant changes), each sorted by time."""
+def _events(where: str, data: Any, arm_names: set[str]) -> tuple[tuple, tuple]:
+    """Timed events of a cell: service calls ``{at_h, service, data?, arms?, note?}`` (``arms``: only these arms make
+    the call; default every arm) and plant changes ``{at_h, plant: {factor: value}, note?}``. Returns (service calls,
+    plant changes), each sorted by time."""
     if data is None:
         return (), ()
     if not isinstance(data, list):
@@ -333,7 +335,7 @@ def _events(where: str, data: Any) -> tuple[tuple, tuple]:
         if isinstance(item, dict) and "plant" in item:
             spec = _check_keys(at, item, {"at_h", "plant"}, {"note"})
         else:
-            spec = _check_keys(at, item, {"at_h", "service"}, {"data", "note"})
+            spec = _check_keys(at, item, {"at_h", "service"}, {"data", "arms", "note"})
         at_h = spec["at_h"]
         if not _is_number(at_h) or at_h < 0:
             raise DescriptionError(f"{at}.at_h: expected a number of hours >= 0")
@@ -350,7 +352,14 @@ def _events(where: str, data: Any) -> tuple[tuple, tuple]:
         payload = spec.get("data") or {}
         if not isinstance(payload, dict):
             raise DescriptionError(f"{at}.data: expected a mapping")
-        services.append((float(at_h), str(spec["service"]), dict(payload)))
+        only = spec.get("arms")
+        if only is not None:
+            if not isinstance(only, list) or not only or not all(isinstance(a, str) for a in only):
+                raise DescriptionError(f"{at}.arms: expected a non-empty list of arm names")
+            unknown = sorted(set(only) - arm_names)
+            if unknown:
+                raise DescriptionError(f"{at}.arms: unknown arms {unknown}")
+        services.append((float(at_h), str(spec["service"]), dict(payload), None if only is None else tuple(only)))
     return tuple(sorted(services, key=lambda e: e[0])), tuple(sorted(plant_changes, key=lambda e: e[0]))
 
 
@@ -378,7 +387,10 @@ def _outdoor(where: str, data: Any) -> dict:
     return {"steps": out}
 
 
-def _cell(name: str, data: Any) -> CellSpec:
+LEARNING_STARTS = ("bootstrap", "direct")
+
+
+def _cell(name: str, data: Any, arm_names: set[str]) -> CellSpec:
     where = f"cells.{name}"
     _check_name(where, name)
     spec = _check_keys(where, data, CELL_REQUIRED, CELL_OPTIONAL)
@@ -397,9 +409,11 @@ def _cell(name: str, data: Any) -> CellSpec:
         if not isinstance(item["at"], str) or not isinstance(item["c"], (int, float)):
             raise DescriptionError(f"{where}.setpoint.daily[{i}]: at is a quoted \"HH:MM\" text, c a number")
     start = _check_keys(f"{where}.start", spec.get("start") or {}, set(), {"learning_start"})
+    if start.get("learning_start", "bootstrap") not in LEARNING_STARTS:
+        raise DescriptionError(f"{where}.start.learning_start: one of {list(LEARNING_STARTS)}")
     legacy = _check_keys(f"{where}.legacy", spec.get("legacy") or {}, set(),
                          {"noise_stream_key", "queue_marks_h", "note"})
-    services, plant_changes = _events(f"{where}.events", spec.get("events"))
+    services, plant_changes = _events(f"{where}.events", spec.get("events"), arm_names)
     return CellSpec(name=name, plant=spec["plant"], emitter=spec["emitter"], sensor=spec["sensor"],
                     actuator=spec["actuator"], outdoor=dict(outdoor), setpoint=dict(setpoint), mode=mode,
                     start=dict(start), legacy=dict(legacy), note=str(spec.get("note", "")),

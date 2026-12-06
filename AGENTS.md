@@ -95,7 +95,8 @@ All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run d
 | `diff-traces` | `old new [--until-h H]` | compare a run of the OLD bench chain (`runs/<key>.json` + `traces/<key>.npz`, harness block `db` or `hu`) with a run folder, bit for bit; `--until-h`: grid and calculations up to H only, no summary; old channels the tool does not record are listed, not compared |
 | `diff-runs` | `first second`, `--ignore PATH` (repeatable dotted record path) | compare two run folders of this tool, bit for bit (identity checks after a code change, or of two arms that must run alike: `--ignore run --ignore arm --ignore spec.arm --ignore spec.algorithm_options`); prints IDENTICAL/DIFFERENT |
 
-`lot`/`pilot` use persistent worker processes (one arm each, `OMP_NUM_THREADS=1`). A failed run is recorded in
+`lot`/`pilot` use persistent worker processes (one arm each); every simulation of the tool (workers, reference
+runs, `vtbench run` in its own process) uses one BLAS/OpenMP thread (`src/vtbench/threads.py`). A failed run is recorded in
 `error.json`, the lot goes on, the exit code is 1. A worker that dies during a run (killed, crashed) is noticed at
 once (its output stream closes): the run is recorded as failed with `worker exited with code N`, a new worker takes
 the remaining runs. Each finished run prints its worker's peak memory; the summary line
@@ -146,7 +147,8 @@ arms are usually the same `ref` with a patch or other options. The snapshots are
 Cell (the first six keys required): `plant`, `emitter`, `sensor`, `actuator` (catalog names), `outdoor`
 (`{constant_c: number}`, or `{steps: [{from_h: 0, c: number}, {from_h: hours, c: number}, ...]}`: the value of the
 last step started, the first at 0 h), `setpoint` (`{daily: [{at: "HH:MM", c: number}, ...]}`, quoted times,
-repeated every day), `mode` (`HEAT` default or `COOL`), `start` (`{learning_start: bootstrap}`, default `bootstrap`),
+repeated every day), `mode` (`HEAT` default or `COOL`), `start` (`{learning_start: bootstrap | direct}`, default
+`bootstrap`: SmartPI's learning start option, the hysteresis bootstrap or the direct start with measurement pulses),
 `options` (algorithm options of this cell, e.g. a configured starting coefficient), `events` (timed service calls
 and plant changes, below), `legacy` (`noise_stream_key`, `queue_marks_h`, `note`: the sensor noise stream and queue marks of the old
 bench chain, to share its noise), `note`.
@@ -155,16 +157,23 @@ Options of a run: `algorithm_options`, then the arm's `options` and the cell's `
 merged key by key; an option (or `config` key) set by both the arm and the cell is an error.
 
 Timed events (cell `events`), sorted by time:
-- service call `{at_h: hours >= 0, service: name, data: {..}, note}`: at that time the engine calls the algorithm's
-  service, as a Home Assistant service call on the thermostat. Services: smartpi none yet; vt_tpi
-  `start_auto_tpi_learning` (`reinitialise`, default true) and `stop_auto_tpi_learning`.
-- plant change `{at_h, plant: {heater_power_factor, emitter_lag_factor, loss_factor}, note}` (at least one factor,
-  positive): from that time the plant has the catalog plant's heater power, emitter lags (the pure delay is kept) and
-  conductances to the outdoor (air and mass; the air-mass coupling is kept) times the factors. Factors are relative
-  to the catalog entry, never to an earlier change. The state is kept; the commands still in the emitter delay
-  deliver with the new power. The record's `truth` is the truth at the end of the run and `truth_timeline`
-  (`[[t_s, a, b, emitter_first_moment_s], ...]`, one row at 0 and one per change) the truth in force; `model_accuracy`
-  follows the timeline, `drift_time` measures the distance to the new truth.
+- service call `{at_h: hours >= 0, service: name, data: {..}, arms: [..], note}`: at that time the engine calls the
+  algorithm's service, as a Home Assistant service call on the thermostat. `arms` (optional): only these arms make
+  the call (a request against no request: two arms of the same tree, the event on one). Services: smartpi
+  `request_calibration` (the plugin's `force_smartpi_calibration`, routed to the handler's
+  `service_force_smartpi_calibration`); vt_tpi `start_auto_tpi_learning` (`reinitialise`, default true) and
+  `stop_auto_tpi_learning`.
+- plant change `{at_h, plant: {heater_power_factor, emitter_lag_factor, emitter_delay_factor, loss_factor}, note}`
+  (at least one factor, positive): from that time the plant has the catalog plant's heater power, emitter lags,
+  emitter pure delay and conductances to the outdoor (air and mass; the air-mass coupling is kept) times the
+  factors. Factors are relative to the catalog entry, never to an earlier change. The state is kept; the commands
+  still in the emitter delay deliver with the new power and arrive with the delay in force when they were applied
+  (after a longer delay the last command goes on until the first later one arrives; after a shorter one a later
+  command may overtake earlier ones, which are never delivered). The record's `truth` is the truth at the end of the
+  run and `truth_timeline` (`[[t_s, a, b, emitter_first_moment_s], ...]`, one row at 0 and one per change) the truth
+  in force; `model_accuracy` follows the timeline, `drift_time` measures the distance to the new truth. SmartPI's
+  emitter lag (dead time + response time constant of its response model) is compared with the first moment (delay +
+  lags): "emitter lag x 2" is `{emitter_delay_factor: 2, emitter_lag_factor: 2}`.
 Same-instant order: plant changes, setpoint changes, services, before the sensor sample. Overrides, mode off/on and
 restarts do not exist yet.
 
@@ -224,7 +233,9 @@ evaluation: {max_violation_share: 0.10, undetermined: floor}
 
 A complete real bench (patched arms, tables, validity, precondition) is `slow_room_b_episode_cut`.
 A vt_tpi bench (arm and cell options, a timed service, coefficient metrics) is `auto_tpi_kext_start_weight`; the TPI
-probes, references and metric settings are in `docs/vt_tpi_adapter.md`.
+probes, references and metric settings are in `docs/vt_tpi_adapter.md`. SmartPI start and calibration benches
+(direct start, per-arm service calls, plant changes of the emitter, pulse and calibration metrics, bench tables for
+what the grammar cannot express): `pulses_direct_start`, `calibration_by_pulses`.
 
 ## Catalog (`catalog/*.yaml`, one mapping per kind; names describe the physics)
 
@@ -235,7 +246,8 @@ probes, references and metric settings are in `docs/vt_tpi_adapter.md`.
   `delay_170s_lag_340s`; `delay_300s_lag_1500s` (slow emitter); `delay_132s_lag_132s` (fast emitter).
 - sensors: `precise_0p01_noise_0p02_heartbeat_10min` (0.01 C resolution, +-0.02 C uniform noise, report on change at
   most every 30 s, 10 min heartbeat); `precise_0p01_no_noise_heartbeat_5min` (the same without noise, 5 min
-  heartbeat).
+  heartbeat); `coarse_0p1_noise_0p05_heartbeat_30min` (0.1 C, +-0.05 C uniform noise, reported on every change of its
+  value, 30 min heartbeat).
 - actuators: `switch_cycle_10min`, `switch_cycle_4min` (one on/off switch driven by the VT cycle scheduler);
   `valve_whole_percent_cycle_10min` (kind `valve`: one linear valve, its opening is the share of the heater power;
   VT thermostat over a valve with its valve defaults: the command rounded to a whole percent, every change applied;
@@ -264,15 +276,16 @@ stops the run with the arm and the key or attribute.
 
 | Metric | Values | Needs |
 |---|---|---|
-| `model_accuracy` (`parameter` a\|b, `from_h`, `to_h`) | `abs_rel_mean, rel_mean, rel_std, final_rel, final_abs_rel, changes` (against the truth in force: `record.truth_timeline`) | `calc.t`, `calc.<parameter>`, `record.truth.<parameter>` |
-| `drift_time` (`change_h`, `parameter`, `near`) | `stay_h, first_h, abs_rel_after, censored_h` | same as above |
-| `learning_timings` (`published_channel`, `stage_end`, `response_model_channel`) | `first_published_h, first_published_censored_h, stage_end_h, stage_end_censored_h` (+ `response_model_*`) | `calc.t`, `calc.b_ok_count`, `record.algorithm.first_stable_h` |
+| `model_accuracy` (`parameter` a\|b\|emitter_lag, `from_h`, `to_h`) | `abs_rel_mean, rel_mean, rel_std, final_rel, final_abs_rel, changes, published_share` (against the truth in force: `record.truth_timeline`; over the published part, NaN = not published) | `calc.t`, `calc.a`/`calc.b`/`calc.emitter_lag_s`, `record.truth.a`/`b`/`emitter_first_moment_s` |
+| `drift_time` (`change_h`, `parameter`, `near`) | `stay_h, stay_censored_h, first_h, abs_rel_after, censored_h` | same as above |
+| `learning_timings` (`published_channel`, `stage_end`, `response_model_channel`) | `first_published_h, first_published_censored_h, stage_end_h, stage_end_censored_h, stage_ended` (+ `response_model_*`) | `calc.t`, `calc.b_ok_count`, `record.algorithm.first_stable_h` (SmartPI start benches: `calc.values_kept`, `record.algorithm.learning_stage_end_h`, `calc.response_model_published`) |
 | `settled_regulation` (`from_h`, `lag_min`, `deadband` (record path or number), `stage_end` (record path or null), `integral_terms` (false: no Ki x integral), ...) | `n_windows, abs_mean_err, mean_err, rms, p2p, shell_share, swing, crossings_per_h, cmd_std, mean_cmd, ki_integral_range, ki_integral_net` | `grid.*`, `record.setpoint_changes`, `record.algorithm.deadband_c`, `record.algorithm.first_stable_h`, `calc.t/on_percent/ki/integral` (defaults) |
 | `comfort_grid_b` (`from_h`, `to_h`, `burn_in_h`, `cut_state` (null: no cuts), ...) | `overshoot, steady_error, lateness_min, cut_undershoot, n_cuts, n_rises` | `grid.t/air/setpoint`, `calc.t`, `state.<cut_state>` |
 | `coefficient_tracking` (`channel`, `reference` (channel; default by channel: `calc.kext` -> `record.algorithm.reference.kext`, `calc.kint` -> `reference.kint_fixed_point`), `others` ({name: channel}; default for `calc.kint`: `best_regulation`, `analytic`), `band` 0.20, `from_h`, `to_h`) | `settle_h` (None: outside the band at the end), `settle_censored_h`, `min_ratio, max_ratio, final_ratio, abs_rel_mean, reference`; per other: `reference_<name>, final_ratio_<name>, abs_rel_mean_<name>` | `calc.t`, the channel, the references |
 | `b_episode_counters` | `count, seen, dropped, dropped_share_overall, dropped_share_mean, seen_per_episode, cut_share, held_end` | `record.probes.estimator_state.end` |
-| `pulse_comfort` | `count, max_above_c, mean_above_c, max_below_c, mean_below_c, minutes_above` | `record.probes.pulses`, `grid.*` |
-| `calibration_outcome` | `requested_h, duration_h, outcome, pulses, applied_<name>` | `record.probes.calibration` |
+| `pulse_comfort` (`kind` all\|learning\|calibration, `from_h`, `to_h`, `after_min`, `above_c`) | `count, heated, max_above_c, mean_above_c, max_below_c, mean_below_c, minutes_above` | `record.probes.pulses`, `grid.*` |
+| `calibration_outcome` | `requested_h, start_delay_h, duration_h, outcome, pulses, applied_a, applied_b, applied_emitter_lag` | `record.probes.calibration` |
+| `kept_values_accuracy` | `kept, kept_h, a_rel, b_rel, lag_rel, a_abs_rel, b_abs_rel, lag_abs_rel` (values kept by SmartPI's start readings against the truth in force) | `record.algorithm.start`, `record.algorithm.values_kept_h`, `record.truth_timeline` |
 
 Regulation and comfort metrics are signed by the demand (COOL runs mirrored). Parameters of each function and their
 defaults are in its docstring in `src/vtbench/metrics/library.py`.

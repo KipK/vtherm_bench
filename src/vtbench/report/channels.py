@@ -49,6 +49,11 @@ ALGORITHM_CHARTS: dict[str, list[dict]] = {
         {"key": "model_b", "title": "Loss rate b: learned and the plant's value", "unit": "1/min",
          "series": [{"source": "calc.b", "label": "learned b", "reduce": "minmax", "digits": 5, "per_arm": True}],
          "references": [{"path": "truth.b", "label": "plant b"}]},
+        {"key": "emitter_lag", "title": "Emitter lag: response model (dead time + time constant) and the plant's",
+         "unit": "s",
+         "series": [{"source": "calc.emitter_lag_s", "label": "response model", "reduce": "minmax", "digits": 4,
+                     "per_arm": True}],
+         "references": [{"path": "truth.emitter_first_moment_s", "label": "plant emitter first moment (at the end)"}]},
     ],
     "vt_tpi": [
         {"key": "kext", "title": "Outdoor coefficient Kext: applied and the plant's value", "unit": "1/°C",
@@ -69,7 +74,7 @@ ALGORITHM_CHARTS: dict[str, list[dict]] = {
 # Units of the metric values of the library, by function then value name; other values: from their suffix.
 VALUE_UNITS: dict[str, dict[str, str]] = {
     "model_accuracy": {"abs_rel_mean": "ratio", "rel_mean": "ratio", "rel_std": "ratio", "final_rel": "ratio",
-                       "final_abs_rel": "ratio", "changes": "count"},
+                       "final_abs_rel": "ratio", "changes": "count", "published_share": "share"},
     "settled_regulation": {"n_windows": "count", "abs_mean_err": "°C", "mean_err": "°C", "rms": "°C", "p2p": "°C",
                            "shell_share": "share", "swing": "°C", "crossings_per_h": "per hour", "cmd_std": "command",
                            "mean_cmd": "command"},
@@ -77,8 +82,12 @@ VALUE_UNITS: dict[str, dict[str, str]] = {
                        "n_cuts": "count", "n_rises": "count"},
     "coefficient_tracking": {"min_ratio": "ratio", "max_ratio": "ratio", "final_ratio": "ratio",
                              "abs_rel_mean": "ratio"},
-    "pulse_comfort": {"count": "count", "max_above_c": "°C", "mean_above_c": "°C", "max_below_c": "°C",
-                      "mean_below_c": "°C", "minutes_above": "min"},
+    "pulse_comfort": {"count": "count", "heated": "count", "max_above_c": "°C", "mean_above_c": "°C",
+                      "max_below_c": "°C", "mean_below_c": "°C", "minutes_above": "min"},
+    "calibration_outcome": {"pulses": "count", "applied_a": "flag", "applied_b": "flag", "applied_emitter_lag": "flag"},
+    "kept_values_accuracy": {"kept": "flag", "a_rel": "ratio", "b_rel": "ratio", "lag_rel": "ratio",
+                             "a_abs_rel": "ratio", "b_abs_rel": "ratio", "lag_abs_rel": "ratio"},
+    "learning_timings": {"stage_ended": "flag"},
 }
 SUFFIX_UNITS = (("_h", "h"), ("_min", "min"), ("_s", "s"), ("_c", "°C"), ("_share", "share"), ("_count", "count"))
 

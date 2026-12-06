@@ -15,7 +15,9 @@ shared).
 | `M3F_a08`, `M3F_a12`, `M3F_b08`, `M3F_b12` | `M3F` with the heater power or the outdoor losses x 0.8 / x 1.2 from the start | not ported (a plant change at 0 h would apply the factors; a catalog entry if needed) |
 | `S1` (plant) | one-node light room, 1500 W, C 5.84e5 J/C, k 30.9 W/C, emitter delay 132 s + lag 132 s | plant `one_node_light_tau_315min`, emitter `delay_132s_lag_132s` |
 | `pq` (sensor) | 0.01 C, sampled every 10 s, no noise, reported on each change at most every 30 s, heartbeat 5 min | sensor `precise_0p01_no_noise_heartbeat_5min` |
-| `c01` (sensor) | named in a plan only (a 0.1 C sensor); never defined in the old chain | not ported |
+| `f` (sensor, chain of `bench_tar_occ9`) | 0.1 C, sampled every 10 s, uniform noise +-0.05 C, published on each change of the 0.1 C value, heartbeat 30 min | sensor `coarse_0p1_noise_0p05_heartbeat_30min` |
+| `f2` (sensor, older chains) | the same with noise +-0.02 C | not ported |
+| `c01` (sensor) | named in a plan only (a 0.1 C sensor); never defined in the old chain | the 0.1 C sensor of the bench plans: `coarse_0p1_noise_0p05_heartbeat_30min` (port of `f`) |
 | `sw` (actuator) | one switch driven by the VT cycle scheduler | actuator `switch_cycle_10min` (cycle 10 min) |
 | `sw` with run key `_c4` | the same switch with a 4 min cycle | actuator `switch_cycle_4min` |
 | `v00` (actuator) | one linear valve, whole-percent opening, VT valve defaults, SmartPI valve linearization off | actuator `valve_whole_percent_cycle_10min` |

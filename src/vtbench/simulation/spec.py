@@ -92,7 +92,7 @@ class OutdoorProgram:
 
 
 # Plant change factors of a timed plant change, relative to the plant and emitter of the catalog.
-PLANT_CHANGE_FACTORS = ("heater_power_factor", "emitter_lag_factor", "loss_factor")
+PLANT_CHANGE_FACTORS = ("heater_power_factor", "emitter_lag_factor", "emitter_delay_factor", "loss_factor")
 
 
 @dataclass(frozen=True)

@@ -11,7 +11,16 @@ moved to the product handler.
 
 `algorithm_options`: `name` (thermostat name, default `vtbench`), `home_position` (latitude, longitude; default none),
 `config`: plugin options (keys of the plugin's `DEFAULT_OPTIONS`) that replace the product defaults; the learning
-start comes from the cell (`start.learning_start`).
+start comes from the cell (`start.learning_start`: `bootstrap` or `direct`, the plugin's `smart_pi_learning_start`
+option in the thermostat's plugin entry; the product applies it to a blank start, and every run starts blank).
+
+Timed services (cell `events`): `request_calibration`, the user's calibration request. Home Assistant's
+`vtherm_smartpi.force_smartpi_calibration` service resolves the thermostat entity, which has no method of that name,
+and awaits its algorithm handler's `service_force_smartpi_calibration()`; the adapter awaits that same method at the
+event's time (the request, the bus event, the handler's forced control, attribute update, state write and save). The
+answer of the request (published `calibration.last_request`, e.g. `started`, `refused: learning stage`, `started:
+measurement pulse` in the direct start's learning stage) is recorded with the call (`record.probes.service_calls`:
+`[t, service, data, answer]`).
 
 ## How the arm runs
 
@@ -35,7 +44,8 @@ cycle) -> `async_control_heating(timestamp)`; setpoint change -> `update_states`
   slope (replica of VT's helpers), setpoint, HVAC mode, `on_percent` (clamp by `max_on_percent`, none), device state,
   `async_control_heating` (slope ageing of VT's window manager, the handler's `control_heating`, then
   `should_publish_intermediate`), `async_underlying_entity_turn_off` (cycle cancelled, switch off or valve closed). Window, safety and
-  power managers are inert; the HVAC off reason is none; attributes and state publication are not simulated.
+  power managers are inert; the HVAC off reason is none; attributes and state publication are not simulated (the
+  entity's `_attr_extra_state_attributes` holds a `specific_states` mapping the plugin writes into; nothing reads it).
   VT's own configuration entry: SmartPI proportional function, the actuator's cycle, minimal delays 0.
   Over a valve (`valve` actuator): `valve_open_percent`, `_auto_regulation_dpercent`, `_auto_regulation_period_min`
   and one underlying valve with the default opening settings (what SmartPI's valve settings check reads); the
@@ -46,7 +56,9 @@ cycle) -> `async_control_heating(timestamp)`; setpoint change -> `update_states`
   scheduler contract (`is_valve_mode` true for a valve).
 - Home Assistant: `hass.config` (home position, time zone, language `en`), the plugin's config entry for the
   thermostat (options: the bench's `config` and the cell's learning start), `states.get` (none set so far); the bus,
-  VT events, persistent notifications and repair issues are recorded; translations are empty.
+  VT events, persistent notifications and repair issues are recorded; translations are empty; the entity registry is
+  empty (no entity platform is set up: the plugin's diagnostic sensor does not exist, `async_get_entity_id` answers
+  None).
 - Time zone: the fixed offset (`Etc/GMT±h`) in which the simulated wall clock reads `clock.start_local` at t = 0, so
   that the local time seen by SmartPI matches the setpoint programs (no daylight saving time).
 - `time.time` / `time.monotonic` and `homeassistant.util.dt.now` / `utcnow` follow the simulated clock;
@@ -71,10 +83,11 @@ the task. A timer action that is a coroutine starts at once (Home Assistant star
 
 Values come from SmartPI's published diagnostics wherever SmartPI publishes them: the live tree of its diagnostic
 sensor (`SmartPI.get_published_diagnostics()`), a public contract read by dashboards and pinned by SmartPI's tests.
-The adapter builds only the blocks it reads (`control`, `power`, `temperature`, `model`, `learning`, `feedforward`)
-with SmartPI's own block builders, after each calculation: the whole tree costs 12 % of a run, these blocks
-6 % (over the 5 % aimed at, kept: they are the values the metrics read; measured on a 24 h product run of `0f91763`); building them changes nothing in the run (checked:
-identical run with and without). A published key the arm lacks stops the run (`arm X: SmartPI's published
+The adapter builds only the blocks it reads (`control`, `power`, `temperature`, `model`, `learning`, `feedforward`,
+`calibration`) with SmartPI's own block builders, after each calculation: the whole tree costs 12 % of a run, the
+first six blocks 6 % (over the 5 % aimed at, kept: they are the values the metrics read; measured on a 24 h product
+run of `0f91763`); building them changes nothing in the run (checked: identical run with and without; with the
+calibration block, a 48 h run of `0f91763` keeps its plant, cycles and earlier channels bit for bit). A published key the arm lacks stops the run (`arm X: SmartPI's published
 diagnostics have no 'block.key'`). The tree rounds values: `a`, `b`, `kp`, `ki` and the integral to 6 decimals,
 the power chain to 0.1 % (`on_percent`, `u_ff`, `u_cmd`, `u_p` are the published percents / 100).
 
@@ -83,13 +96,34 @@ the power chain to 0.1 % (`on_percent`, `u_ff`, `u_cmd`, `u_p` are the published
   `ff_percent`, `next_cycle_percent`, `command_percent`, `p_percent`), `a, b` (`model`), `in_deadband` (`control`),
   `deadband_p_mode` (`feedforward`), `b_history_len, b_ok_count` (`learning.emea_samples_b`,
   `learning.accepted_updates_b`); internal: `in_core_band` (|published - setpoint| < the deadband), `b_windows_seen,
-  b_windows_dropped, b_held` (b-episode variants; -1 or 0 when the arm has none). Categorical values are coded by
-  first appearance. A read-only wrapper of the instance's `calculate` records the row;
+  b_windows_dropped, b_held` (b-episode variants; -1 or 0 when the arm has none); learning start, pulses,
+  calibration and response model, published: `phase` (`control.phase`: `Hysteresis` and `Learning` are the learning
+  stage of the bootstrap and of the direct start), `start_pulse_step` (`learning.start.pulse`: none, rest, full power,
+  stop), `pulses_done` (`learning.start.pulses_done`), `values_kept` (`learning.start.values_kept`),
+  `calibration_state` (`calibration.state`: idle, waiting, or the step of its pulse), `calibration_pulses`
+  (`calibration.pulses_done`), `a_history_len` (`learning.emea_samples_a`), `dead_time_s`,
+  `response_time_constant_s` (`model.*` of the response model; NaN while none is published), `emitter_lag_s` (their
+  sum: SmartPI's emitter lag), `response_model_published`. Categorical values are coded by first appearance. A
+  read-only wrapper of the instance's `calculate` records the row;
 - hourly learning row after controls: `a, b, phase` published, the dead time of the active mode published, of the
   other mode internal;
 - `record.algorithm`: `final` (a, b, integral, kp, ki), `learn_ok_count_a/b`, dead times, `first_stable_h` (first
   hourly row whose published phase is stable) from the published tree; `a_history_rel`, `response_lag_s`,
-  `deadband_c` internal;
+  `deadband_c` internal; from the calculation rows: `learning_stage_end_h` (first calculation whose published phase
+  is out of the learning stage), `values_kept_h`, `response_model_h`; at the end, published: `start`
+  (`learning.start` without its local date text), `response_model`, `calibration_end` (the calibration block without
+  its date texts and interruptions);
+- `record.probes.pulses` (columns `pulse_fields`: start, end, heating step start and end, calibration, requested,
+  heated, ended; simulation seconds, NaN for a step not reached) and `pulse_end_reasons`: internal (`_start.pulse.
+  history` and `.current`, monotonic times converted): SmartPI publishes only the step of the pulse in progress and the
+  count, and the published steps per calculation (`start_pulse_step`, `calibration_state`) agree with these rows;
+- `record.probes.calibration_changes` (`[t, state, result, pulses_done]` at each change of the published block),
+  `calibrations` (one entry per calibration: from the calculation where the published state leaves `idle` to the one
+  where it is `idle` again, with the published result, pulses, readings, values in force, what it corrected, and the
+  published emitter lag at its start and end) and `calibration` (the first request: `requested_s`, `request_answer`,
+  `started_s`, `finished_s`, `outcome`, `pulses`, `applied`: `a`/`b` from the published `corrected` words, and
+  `emitter_lag` when the published emitter lag differs at the start and the end of the calibration: SmartPI publishes
+  no flag of its response model's calibration rule; None without a request);
 - `record.probes.b_windows`: the b windows added or dropped by the estimator's `learn` (time, time since the passive
   cut, sample, power window, added, cut), internal: SmartPI publishes no window event;
 - `record.probes.estimator_state` at build and at the end: the b history size (published) and the state of a

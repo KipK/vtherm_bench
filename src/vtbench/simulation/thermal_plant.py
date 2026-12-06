@@ -80,12 +80,12 @@ class ThermalPlant:
 
     # -- plant change ------------------------------------------------------------------------------------------------
     def change(self, *, heater_power_factor: float = 1.0, emitter_lag_factor: float = 1.0,
-               loss_factor: float = 1.0) -> None:
+               emitter_delay_factor: float = 1.0, loss_factor: float = 1.0) -> None:
         """A change of the plant now (a timed plant change). The factors are relative to the catalog plant and
-        emitter: the heater power, the first-order lags of the emitter (its pure delay is kept) and the conductances
-        to the outdoor (air and mass; the air-mass coupling is kept). The matrices are rebuilt; the state (emitter
-        outputs, air, mass) and the delay line are kept, the commands still in the delay line deliver with the new
-        power."""
+        emitter: the heater power, the first-order lags of the emitter, its pure delay and the conductances to the
+        outdoor (air and mass; the air-mass coupling is kept). The matrices are rebuilt; the state (emitter outputs,
+        air, mass) and the delay line are kept, the commands still in the delay line deliver with the new power and
+        arrive with the delay in force when they were applied (``CommandDelayLine``)."""
         room, emitter = self.catalog_room, self.catalog_emitter
         new_room = dataclasses.replace(
             room, heater_power_w=float(room.heater_power_w) * float(heater_power_factor),
@@ -93,9 +93,11 @@ class ThermalPlant:
             mass_outdoor_w_per_c=(None if room.mass_outdoor_w_per_c is None
                                   else float(room.mass_outdoor_w_per_c) * float(loss_factor)))
         new_emitter = dataclasses.replace(
-            emitter, lags_s=tuple(float(x) * float(emitter_lag_factor) for x in emitter.lags_s))
+            emitter, delay_s=float(emitter.delay_s) * float(emitter_delay_factor),
+            lags_s=tuple(float(x) * float(emitter_lag_factor) for x in emitter.lags_s))
         old_power = self.power_w
         self._build(new_room, new_emitter)
+        self.delay_line.delay_s = self.delay_s
         if self.power_w != old_power:
             self.delay_line.scale(self.power_w / old_power)
 

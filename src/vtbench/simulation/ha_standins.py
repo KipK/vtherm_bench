@@ -26,6 +26,8 @@ every wait instantaneous:
 - ``hass.config_entries.async_update_entry``: the entry's data or options replaced in memory and the change recorded
   (time, entry, changed keys and their values); no update listener runs (no reload).
 - translations: none (the product code falls back to its own texts).
+- entity registry (``entity_registry.async_get``): empty, the simulation sets up no entity platform (the plugin's
+  diagnostic sensor does not exist): ``async_get_entity_id`` answers None; any other registry call fails.
 - ``homeassistant.util.dt.now`` / ``utcnow``: the simulated wall clock.
 
 Any other Home Assistant service is absent: a call to it fails loudly instead of being invented.
@@ -468,6 +470,20 @@ async def _no_translations(hass, language, category, integrations=None, config_f
     return {}
 
 
+class SimEntityRegistry:
+    """The entity registry of a simulated run: no entity platform is set up, so no entity is registered."""
+
+    def async_get_entity_id(self, domain: str, platform: str, unique_id: str) -> None:
+        return None
+
+
+_ENTITY_REGISTRY = SimEntityRegistry()
+
+
+def _entity_registry(hass) -> SimEntityRegistry:
+    return _ENTITY_REGISTRY
+
+
 # -- patching ------------------------------------------------------------------------------------------------------
 def home_assistant_patches(hass: SimHass, module_prefixes: tuple[str, ...]) -> ExitStack:
     """Replace the Home Assistant functions above for the duration of the run (returned stack: close to undo).
@@ -476,7 +492,7 @@ def home_assistant_patches(hass: SimHass, module_prefixes: tuple[str, ...]) -> E
     ``module_prefixes`` bound with ``from ... import``.
     """
     from homeassistant.components import persistent_notification
-    from homeassistant.helpers import event, issue_registry, storage, translation
+    from homeassistant.helpers import entity_registry, event, issue_registry, storage, translation
     from homeassistant.util import dt as dt_util
 
     replacements = [
@@ -488,6 +504,7 @@ def home_assistant_patches(hass: SimHass, module_prefixes: tuple[str, ...]) -> E
         (issue_registry, "async_create_issue", _issue_create),
         (issue_registry, "async_delete_issue", _issue_delete),
         (translation, "async_get_translations", _no_translations),
+        (entity_registry, "async_get", _entity_registry),
         (dt_util, "utcnow", lambda: hass.utcnow()),
         (dt_util, "now", lambda time_zone=None: hass.local_now(time_zone)),
     ]

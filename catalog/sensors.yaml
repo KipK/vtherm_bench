@@ -20,3 +20,13 @@ precise_0p01_no_noise_heartbeat_5min:
   outdoor_quantum_c: 0.01
   outdoor_decimals: 1
   note: 0.01 C reported on each change, at most every 30 s, no noise, heartbeat 5 min
+coarse_0p1_noise_0p05_heartbeat_30min:
+  sampling_s: 10.0
+  quantum_c: 0.1
+  noise_half_width_c: 0.05
+  report_delta_c: 0.0
+  min_interval_s: 0.0
+  heartbeat_s: 1800.0
+  outdoor_quantum_c: 0.1
+  outdoor_decimals: 1
+  note: 0.1 C reported on each change of the 0.1 C value (no minimal interval), uniform noise +-0.05 C, heartbeat 30 min

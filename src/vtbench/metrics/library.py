@@ -29,21 +29,36 @@ def _end_h(run: RunData, to_h: float | None) -> float:
 
 
 # -- model accuracy ------------------------------------------------------------------------------------------------
+# Parameters a metric compares with the plant truth: calculation channel, record path of the truth, column of the
+# truth timeline (``record.truth_timeline`` rows: [t s, a, b, emitter first moment s]). The emitter lag of the
+# algorithm (SmartPI: dead time + response time constant of its response model) is compared with the first moment of
+# the plant's emitter response (pure delay + lags).
+PARAMETERS = {
+    "a": ("calc.a", "record.truth.a", 1),
+    "b": ("calc.b", "record.truth.b", 2),
+    "emitter_lag": ("calc.emitter_lag_s", "record.truth.emitter_first_moment_s", 3),
+}
+
+
+def _parameter(name: str) -> tuple[str, str, int]:
+    try:
+        return PARAMETERS[name]
+    except KeyError:
+        raise ValueError(f"unknown parameter '{name}' (known: {sorted(PARAMETERS)})") from None
+
+
 def _accuracy_requires(p: dict) -> list[str]:
-    param = p.get("parameter", "b")
-    return ["calc.t", f"calc.{param}", f"record.truth.{param}"]
-
-
-_TRUTH_COLUMNS = {"a": 1, "b": 2}
+    channel, truth, _column = _parameter(p.get("parameter", "b"))
+    return ["calc.t", channel, truth]
 
 
 def _truth_on_grid(run: RunData, parameter: str, grid: np.ndarray) -> np.ndarray:
     """The plant truth of ``parameter`` at each grid time: the truth in force (``truth_timeline`` of the record, which
     follows the timed plant changes), or the truth of the record when the run has no timeline."""
+    _channel, truth, column = _parameter(parameter)
     timeline = run.record.get("truth_timeline")
-    column = _TRUTH_COLUMNS.get(parameter)
-    if not timeline or len(timeline) < 2 or column is None:
-        return np.full(len(grid), float(run.channel(f"record.truth.{parameter}")))
+    if not timeline or len(timeline) < 2:
+        return np.full(len(grid), float(run.channel(truth)))
     starts = np.array([float(row[0]) for row in timeline])
     values = np.array([float(row[column]) for row in timeline])
     return values[np.maximum(np.searchsorted(starts, grid, side="right") - 1, 0)]
@@ -52,15 +67,25 @@ def _truth_on_grid(run: RunData, parameter: str, grid: np.ndarray) -> np.ndarray
 @metric("model_accuracy", requires=_accuracy_requires)
 def model_accuracy(run: RunData, *, parameter: str = "b", from_h: float = 0.0, to_h: float | None = None,
                    step_s: float = 60.0) -> dict:
-    """Error of a published model parameter relative to the plant truth in force (it follows the timed plant
-    changes), on a grid from ``from_h`` to ``to_h`` (zero-order hold of the calculation channel): time-averaged |rel|
-    (``abs_rel_mean``), signed (``rel_mean``), noise (``rel_std``, standard deviation of rel), final value
-    (``final_rel``, ``final_abs_rel``) and the number of changes of the published value on the grid (``changes``)."""
+    """Error of a published model parameter (``a``, ``b`` or ``emitter_lag``) relative to the plant truth in force
+    (it follows the timed plant changes), on a grid from ``from_h`` to ``to_h`` (zero-order hold of the calculation
+    channel): time-averaged |rel| (``abs_rel_mean``), signed (``rel_mean``), noise (``rel_std``, standard deviation of
+    rel), final value (``final_rel``, ``final_abs_rel``), the number of changes of the published value on the grid
+    (``changes``) and the share of the grid where a value is published (``published_share``: a NaN channel value
+    means not published; the other values are over the published part, None when nothing is published)."""
+    channel, _truth, _column = _parameter(parameter)
     t = run.channel("calc.t")
-    values = run.channel(f"calc.{parameter}")
+    values = run.channel(channel)
     grid = np.arange(float(from_h) * HOUR_S, _end_h(run, to_h) * HOUR_S, float(step_s))
     held = hold_on_grid(t, values, grid)
     rel = held / _truth_on_grid(run, parameter, grid) - 1.0
+    published = ~np.isnan(rel)
+    share = float(np.mean(published)) if len(rel) else 0.0
+    if not published.all():
+        if not published.any():
+            return {"abs_rel_mean": None, "rel_mean": None, "rel_std": None, "final_rel": None,
+                    "final_abs_rel": None, "changes": 0, "published_share": share}
+        rel, held = rel[published], held[published]
     return {
         "abs_rel_mean": float(np.mean(np.abs(rel))),
         "rel_mean": float(np.mean(rel)),
@@ -68,20 +93,27 @@ def model_accuracy(run: RunData, *, parameter: str = "b", from_h: float = 0.0, t
         "final_rel": float(rel[-1]),
         "final_abs_rel": float(abs(rel[-1])),
         "changes": int(np.count_nonzero(np.diff(held) != 0.0)),
+        "published_share": share,
     }
 
 
-@metric("drift_time", requires=lambda p: ["calc.t", f"calc.{p.get('parameter', 'b')}",
-                                          f"record.truth.{p.get('parameter', 'b')}"])
+def _drift_requires(p: dict) -> list[str]:
+    channel, truth, _column = _parameter(p.get("parameter", "b"))
+    return ["calc.t", channel, truth]
+
+
+@metric("drift_time", requires=_drift_requires)
 def drift_time(run: RunData, *, parameter: str = "b", change_h: float, near: float = 0.10,
                step_s: float = 60.0) -> dict:
-    """After a plant change at ``change_h``: hours until the published parameter is, and stays until the end of the
-    run, within ``near`` (relative) of the new truth (``stay_h``, None when it is not within at the end); hours to the
-    first entry (``first_h``); mean |rel| after the change; the censoring horizon (``censored_h``). The truth of the
-    record is the truth at the end of the run (after the change)."""
+    """After a plant change at ``change_h``: hours until the published parameter (``a``, ``b`` or ``emitter_lag``) is,
+    and stays until the end of the run, within ``near`` (relative) of the new truth (``stay_h``, None when it is not
+    within at the end; ``stay_censored_h``: the censoring horizon then); hours to the first entry (``first_h``); mean
+    |rel| after the change (over the published part); the censoring horizon (``censored_h``). The truth of the record
+    is the truth at the end of the run (after the change). An unpublished value (NaN) is never within."""
+    channel, truth, _column = _parameter(parameter)
     t = run.channel("calc.t")
-    values = run.channel(f"calc.{parameter}")
-    truth_after = float(run.channel(f"record.truth.{parameter}"))
+    values = run.channel(channel)
+    truth_after = float(run.channel(truth))
     t_change = float(change_h) * HOUR_S
     grid = np.arange(t_change, run.duration_h * HOUR_S, float(step_s))
     rel = np.abs(hold_on_grid(t, values, grid) / truth_after - 1.0)
@@ -92,8 +124,10 @@ def drift_time(run: RunData, *, parameter: str = "b", change_h: float, near: flo
         bad = np.flatnonzero(~ok)
         stay = float((bad[-1] + 1) * step_s / HOUR_S) if len(bad) else 0.0
     first = float(np.argmax(ok) * step_s / HOUR_S) if ok.any() else None
-    return {"stay_h": stay, "first_h": first, "abs_rel_after": float(np.mean(rel)),
-            "censored_h": float(len(grid) * step_s / HOUR_S)}
+    censored = float(len(grid) * step_s / HOUR_S)
+    published = ~np.isnan(rel)
+    return {"stay_h": stay, "stay_censored_h": censored if stay is None else stay, "first_h": first,
+            "abs_rel_after": float(np.mean(rel[published])) if published.any() else None, "censored_h": censored}
 
 
 # -- learning stage timings ------------------------------------------------------------------------------------------
@@ -109,15 +143,17 @@ def learning_timings(run: RunData, *, published_channel: str = "calc.b_ok_count"
                      stage_end: str = "record.algorithm.first_stable_h",
                      response_model_channel: str | None = None) -> dict:
     """Hours to the first published learned value (first calculation where ``published_channel`` > 0), to the end of
-    the learning stage (``stage_end``, a record value in hours, None when never) and, when a channel is given, to the
-    first published response model. Each ``*_censored_h`` replaces never by the run duration."""
+    the learning stage (``stage_end``, a record value in hours, None when never; ``stage_ended`` 1 or 0) and, when a
+    channel is given, to the first published response model. Each ``*_censored_h`` replaces never by the run
+    duration."""
     t = run.channel("calc.t")
     hours = run.duration_h
     first = first_time_h(t, run.channel(published_channel) > 0)
     end = run.channel(stage_end)
     end = None if end is None else float(end)
     out = {"first_published_h": first, "first_published_censored_h": first if first is not None else hours,
-           "stage_end_h": end, "stage_end_censored_h": end if end is not None else hours}
+           "stage_end_h": end, "stage_end_censored_h": end if end is not None else hours,
+           "stage_ended": 0.0 if end is None else 1.0}
     if response_model_channel:
         model = first_time_h(t, run.channel(response_model_channel) > 0)
         out.update(response_model_h=model, response_model_censored_h=model if model is not None else hours)
@@ -393,17 +429,29 @@ def b_episode_counters(run: RunData) -> dict:
 
 
 # -- pulses and calibration (probes recorded by the benches that need them) --------------------------------------------
+PULSE_KINDS = ("all", "learning", "calibration")
+PULSE_CALIBRATION_COLUMN = 4    # probe ``pulses`` rows: [start s, end s, heat start s, heat end s, calibration, ...]
+PULSE_HEAT_START_COLUMN = 2
+
+
 @metric("pulse_comfort", requires=["record.probes.pulses", "grid.t", "grid.air", "grid.setpoint"])
 def pulse_comfort(run: RunData, *, from_h: float = 0.0, to_h: float | None = None, after_min: float = 60.0,
-                  above_c: float = 0.3) -> dict:
-    """Measurement pulses started in the window (probe ``pulses``: rows [start s, end s]): count, depth above the
-    setpoint (max of air - setpoint from the start of a pulse to ``after_min`` after its end; the worst pulse and the
-    mean), depth below the setpoint (max of setpoint - air, same span), minutes with the air more than ``above_c``
-    above the setpoint over those spans. Temperatures signed by the demand."""
+                  above_c: float = 0.3, kind: str = "all") -> dict:
+    """Measurement pulses started in the window (probe ``pulses``: rows [start s, end s, ...]; ``kind``: all, the
+    pulses of the learning stage, or those of a calibration (column 4)): count, pulses that reached their heating step
+    (``heated``), depth above the setpoint (max of air - setpoint from the start of a pulse to ``after_min`` after its
+    end; the worst pulse and the mean), depth below the setpoint (max of setpoint - air, same span), minutes with the
+    air more than ``above_c`` above the setpoint over those spans. Temperatures signed by the demand."""
+    if kind not in PULSE_KINDS:
+        raise ValueError(f"pulse_comfort kind: one of {list(PULSE_KINDS)}")
     t = run.channel("grid.t")
     air, sp = run.demand_signed("grid.air"), run.demand_signed("grid.setpoint")
     w0, w1 = float(from_h) * HOUR_S, _end_h(run, to_h) * HOUR_S
     pulses = [p for p in run.channel("record.probes.pulses") if w0 <= float(p[0]) < w1]
+    if kind != "all":
+        want = 1.0 if kind == "calibration" else 0.0
+        pulses = [p for p in pulses if len(p) > PULSE_CALIBRATION_COLUMN and float(p[PULSE_CALIBRATION_COLUMN]) == want]
+    heated = sum(1 for p in pulses if len(p) > PULSE_HEAT_START_COLUMN and p[PULSE_HEAT_START_COLUMN] == p[PULSE_HEAT_START_COLUMN])
     above, below, minutes_above = [], [], 0
     for start, end in ((float(p[0]), float(p[1])) for p in pulses):
         m = (t >= start) & (t <= end + after_min * MINUTE_S)
@@ -413,23 +461,57 @@ def pulse_comfort(run: RunData, *, from_h: float = 0.0, to_h: float | None = Non
         above.append(float(max(0.0, np.max(e))))
         below.append(float(max(0.0, np.max(-e))))
         minutes_above += int(np.count_nonzero(e > above_c))
-    return {"count": len(pulses), "max_above_c": max(above) if above else None,
+    return {"count": len(pulses), "heated": heated, "max_above_c": max(above) if above else None,
             "mean_above_c": float(np.mean(above)) if above else None, "max_below_c": max(below) if below else None,
             "mean_below_c": float(np.mean(below)) if below else None, "minutes_above": minutes_above}
 
 
 @metric("calibration_outcome", requires=["record.probes.calibration"])
 def calibration_outcome(run: RunData) -> dict:
-    """Outcome of a calibration request (probe ``calibration``: requested_s, finished_s or None, outcome text, pulses,
-    applied: names of what the calibration applied): hours from the request to the end (None when unfinished),
-    outcome, pulses, and one flag per applied value (``applied_<name>``)."""
+    """Outcome of a calibration request (probe ``calibration``: requested_s, started_s and finished_s or None, outcome
+    text, pulses, applied: names of what the calibration applied): hours from the request to the start and to the end
+    (None when it did not start or is unfinished), outcome, pulses, and one flag per applied value
+    (``applied_<name>``: a, b, emitter_lag; 1 or 0)."""
     cal = run.channel("record.probes.calibration")
+    out: dict[str, Any] = {f"applied_{name}": 0.0 for name in CALIBRATION_APPLIED}
     if cal is None:
-        return {"requested_h": None, "duration_h": None, "outcome": None, "pulses": 0}
-    requested, finished = cal.get("requested_s"), cal.get("finished_s")
-    out = {"requested_h": None if requested is None else float(requested) / HOUR_S,
-           "duration_h": None if requested is None or finished is None else (float(finished) - float(requested)) / HOUR_S,
-           "outcome": cal.get("outcome"), "pulses": int(cal.get("pulses", 0))}
+        return {"requested_h": None, "start_delay_h": None, "duration_h": None, "outcome": None, "pulses": 0, **out}
+    requested, started, finished = cal.get("requested_s"), cal.get("started_s"), cal.get("finished_s")
+    out.update({"requested_h": None if requested is None else float(requested) / HOUR_S,
+                "start_delay_h": None if requested is None or started is None
+                else (float(started) - float(requested)) / HOUR_S,
+                "duration_h": None if requested is None or finished is None
+                else (float(finished) - float(requested)) / HOUR_S,
+                "outcome": cal.get("outcome"), "pulses": int(cal.get("pulses", 0))})
     for name in cal.get("applied", []):
-        out[f"applied_{name}"] = True
+        out[f"applied_{name}"] = 1.0
+    return out
+
+
+CALIBRATION_APPLIED = ("a", "b", "emitter_lag")
+
+
+@metric("kept_values_accuracy", requires=["record.algorithm.start", "record.algorithm.values_kept_h",
+                                          "record.truth_timeline"])
+def kept_values_accuracy(run: RunData) -> dict:
+    """Values kept by the readings of the start (SmartPI's published ``learning.start``: heating rate, loss
+    coefficient, emitter lag) against the plant truth in force when they were kept: ``kept`` (1 or 0), hours to the
+    keep (``kept_h``), relative errors (``a_rel``, ``b_rel``, ``lag_rel``) and their absolute values; None when nothing
+    is kept (or no b kept)."""
+    start = run.channel("record.algorithm.start")
+    kept_h = run.channel("record.algorithm.values_kept_h")
+    out: dict[str, Any] = {"kept": 0.0, "kept_h": kept_h}
+    for name in ("a", "b", "lag"):
+        out.update({f"{name}_rel": None, f"{name}_abs_rel": None})
+    if not start or not start.get("values_kept") or kept_h is None:
+        return out
+    timeline = run.channel("record.truth_timeline")
+    row = [r for r in timeline if float(r[0]) <= float(kept_h) * HOUR_S + 1e-9][-1]
+    out["kept"] = 1.0
+    for name, key, truth in (("a", "kept_a", float(row[1])), ("b", "kept_b", float(row[2])),
+                             ("lag", "kept_lag_s", float(row[3]))):
+        value = start.get(key)
+        if value is not None:
+            rel = float(value) / truth - 1.0
+            out.update({f"{name}_rel": rel, f"{name}_abs_rel": abs(rel)})
     return out

@@ -5,16 +5,24 @@
 
 from __future__ import annotations
 
-import argparse
-import sys
-from pathlib import Path
+import os
 
-from .arms import SnapshotError, check_bench_isolation, prepare_bench_trees
-from .catalog import CatalogError
-from .config import ConfigError, load_config
-from .description import DescriptionError, load_description
-from .freeze import check_freeze, read_freeze, write_freeze
-from .metrics import MissingChannel
+from .threads import THREAD_ENV
+
+# Before numpy is imported by the modules below: a run simulated in this process (``vtbench run``) uses one thread,
+# like the lot workers and the reference runs.
+os.environ.update(THREAD_ENV)
+
+import argparse  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from .arms import SnapshotError, check_bench_isolation, prepare_bench_trees  # noqa: E402
+from .catalog import CatalogError  # noqa: E402
+from .config import ConfigError, load_config  # noqa: E402
+from .description import DescriptionError, load_description  # noqa: E402
+from .freeze import check_freeze, read_freeze, write_freeze  # noqa: E402
+from .metrics import MissingChannel  # noqa: E402
 
 # Worker processes of a lot or a pilot, and the memory floor under which a lot stops (machine with 8 GB of RAM).
 DEFAULT_JOBS = 3

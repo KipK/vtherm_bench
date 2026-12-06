@@ -318,7 +318,8 @@ class ReportBuilder:
                           "setpoint": _setpoint_text(c.setpoint), "mode": c.mode, "judged": name in judged,
                           "options": c.options or None, "note": c.note,
                           "events": [f"{t:g} h: {s}" + (f" {json.dumps(data)}" if data else "")
-                                     for t, s, data, *_ in (c.events or ())]
+                                     + (f" (arms {', '.join(arms)})" if arms else "")
+                                     for t, s, data, arms in (c.events or ())]
                           + [f"{t:g} h: plant change {json.dumps(factors)}"
                              for t, factors in (c.plant_changes or ())]})
         metric_notes = {k: (v or {}).get("note", "") for k, v in (d.data.get("metrics") or {}).items()}
