@@ -8,6 +8,8 @@ can be followed while a lot runs.
 
 Status: under construction.
 
+Agents: read `AGENTS.md` first (usage guide: workflow, commands, `bench.yaml` reference, rules, common errors).
+
 ## Install
 
 The simulation imports the arm trees, so the venv must match the environment of the reference results bit for bit.

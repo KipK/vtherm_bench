@@ -1,0 +1,288 @@
+# AGENTS.md - using vtbench
+
+`vtbench` is a closed-loop bench for Versatile Thermostat algorithms. A bench is a folder with a `bench.yaml`: arms
+(source trees at git refs, optionally patched), cells (plant + emitter + sensor + actuator + outdoor + setpoint
+program), seeds, metrics and pass/fail rules. The tool snapshots the arms, simulates every arm x cell x seed in a
+process pool, then evaluates the rules into a verdict per variant arm (ADOPT, REJECTED, NO GAIN, ...).
+This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `docs/smartpi_adapter.md`.
+
+## Setup
+
+- Venv: `/home/vscode/.venvs/vtbench` (Python 3.14, exact package set of `environment/requirements-frozen.txt`,
+  installed with `--no-deps`; the tool is `pip install -e .`). Run `~/.venvs/vtbench/bin/vtbench <command> ...` or
+  `~/.venvs/vtbench/bin/python -m vtbench.cli ...`. Do not install or upgrade packages: the environment is part of the
+  freeze.
+- Machine config `~/.config/vtbench/config.yaml` (or the path in `VTBENCH_CONFIG`, or the global flag
+  `vtbench --config FILE <command>`, placed BEFORE the command):
+  ```yaml
+  repositories: {vtherm_smartpi: /path/to/repo, vtherm_api: /path/to/repo}   # name -> local git clone
+  cache_dir: ~/.cache/vtbench
+  ```
+  Only these two keys exist. Every `source` and `dependencies` name of a bench must be a key of `repositories`.
+- Cache `<cache_dir>/`: `arms/<source>-<commit10>-<key12>/` (read-only snapshots of arms and dependencies, shared by
+  all benches, built once); `runs/<bench>/<freeze id>/` (the lot), `runs/<bench>/pilot/`, `runs/<bench>/unfrozen/`
+  (single `run`s). `VTBENCH_CATALOG` overrides the catalog folder.
+- `<bench>` argument of every command: the bench folder or its `bench.yaml`. Paths inside `bench.yaml` are relative to
+  the bench folder and may not leave it.
+- Exit codes: 0 ok; 1 freeze mismatch, failed runs or isolation failure; 2 `error: ...` (bad description, config,
+  snapshot, catalog name, missing channel).
+
+## Workflow
+
+1. Create `<somewhere>/<bench_name>/bench.yaml` (section "bench.yaml"); put patches in `arms/` of the folder.
+2. `vtbench validate <bench>`: schema, metrics, rules (fast, no machine config needed). It does NOT check catalog
+   names, git refs, or that `duration_h`/`cells`/`seeds` are given: those fail later (`snapshot`, `freeze`, `lot`).
+3. `vtbench snapshot <bench>`: builds the arm trees (git archive of the ref, patch, untracked tarball) and checks that
+   the arm package and `vtherm_api` import from the snapshots only. Cached: reruns are instant.
+4. `vtbench pilot <bench>`: the `pilot` section (a few cheap runs, always rerun, never evaluated). Look at the
+   run folder and the log before committing to a lot. Skip if the bench is a copy of one already piloted.
+5. `vtbench freeze <bench>`: writes `freeze.json` next to `bench.yaml`. The freeze id names the lot folder.
+6. `vtbench lot <bench> [--jobs 3]`: the whole lot. Heavy and long (see Rules). A 288 h run takes 85 s (legacy
+   handler) to 10 min (product handler); 16 such runs at `--jobs 3` took 9 min with the legacy handler.
+7. `vtbench eval <bench>`: `results/eval.json` and `results/eval.md` in the bench folder. Read `eval.md`.
+8. `vtbench clean <bench>`: delete run data when done (keeps the current lot; `--all`: everything).
+
+Freeze and refreeze:
+- `lot` and `eval` refuse to start when a fresh computation differs from `freeze.json` (it prints each difference),
+  and `lot` checks again after it ends. Any byte of `bench.yaml` (comments, `question`, `pilot` included), of a
+  patch, of `metrics.py`, of the catalog entries used, or of the `vtbench` source or the Python environment counts.
+  Fix: `vtbench freeze <bench>` again (no confirmation).
+- A change of run inputs (arms, refs, patches, dependencies, cells, seeds, `duration_h`, `clock`,
+  `algorithm_options`, `handler`, catalog entries, simulation code, environment) gives a NEW freeze id: a new lot
+  folder and the whole lot reruns.
+- A change of evaluation only (`metrics`, `tables`, `rules`, `precondition`, `validity`, `reported_cells`,
+  `evaluation`, `metrics.py`, metric/evaluation code) keeps the freeze id: refreeze, the runs stay valid, `eval`
+  recomputes the metrics from the traces; logged in `evaluation_changes` of `freeze.json`. State such a change in the
+  report. A change of `question` or `pilot` only needs the refreeze (same ids, nothing logged).
+- `vtbench freeze <bench> --check` only compares (exit 1 on mismatch).
+- `clean` without a `freeze.json` removes every run of the bench (nothing is "current" to keep).
+- Resume: an interrupted `lot` is simply started again; runs with a `record.json` of the same freeze id and no
+  `error.json` are skipped, failed runs are retried. `lot` also refuses when `duration_h` is missing.
+- `eval --no-freeze-check` is a draft evaluation (the report says the freeze was not checked): never use it for a
+  result you report as final.
+
+## Commands
+
+All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run data to the cache; results to the bench.
+
+| Command | Flags | Effect and outputs |
+|---|---|---|
+| `validate` | | parse the description, metrics and rules; prints counts (arms, runs in the lot, metrics, rules) |
+| `snapshot` | | build/find `<cache>/arms/*`; prints `built`/`cached` per arm and dependency, then isolation per arm |
+| `freeze` | `--check` | write `<bench>/freeze.json` (`freeze_id`, `evaluation_id`, hashes), or compare only |
+| `pilot` | `--jobs N` (3) | the `pilot` section into `<cache>/runs/<bench>/pilot/` (arms x seeds x cells, `duration_h` of the pilot or of the bench); no freeze needed |
+| `lot` | `--jobs N` (3) | every arm x seed x cell into `<cache>/runs/<bench>/<freeze id>/`, plus `progress.jsonl`, `lot.json`, `logs/` |
+| `eval` | `--runs DIR` (other runs folder), `--out DIR` (default `<bench>/results`), `--recompute` (all metrics again from the traces), `--no-freeze-check` | `eval.json`, `eval.md`; prints runs, failed, missing, validity, precondition, verdicts. Exit 0 whatever the verdict |
+| `clean` | `--all` | remove the pilot and the lots of other freezes; `--all` the current lot too |
+| `run` | `--arm A --cell C --seed N` (required), `--hours H`, `--out DIR`, `--materialise-store-writes` | ONE run in the current process (debug; needs no freeze) into `<cache>/runs/<bench>/unfrozen/<arm>/<cell>/seed_<N>/` or `--out`. A long run blocks: use `--hours` small |
+| `diff-traces` | `old new` | compare a run of the OLD bench chain (`runs/<key>.json` + `traces/<key>.npz`) with a run folder, bit for bit |
+| `diff-runs` | `first second` | compare two run folders of this tool, bit for bit (identity checks after a code change); prints IDENTICAL/DIFFERENT |
+
+`lot`/`pilot` use persistent worker processes (one arm each, `OMP_NUM_THREADS=1`). A failed run is recorded in
+`error.json`, the lot goes on, the exit code is 1.
+
+## bench.yaml
+
+Strict: an unknown key anywhere is an error (`unknown keys [...]`). Names (bench, arm, dependency, cell, algorithm,
+source, handler) are lower case letters, digits and underscores, starting with a letter. YAML anchors and `<<:` merges
+work. Top level:
+
+| Key | Req | Meaning |
+|---|---|---|
+| `name` | yes | bench name = cache folder name (use the folder name) |
+| `question` | yes | the question the bench answers, one or two sentences |
+| `algorithm` | yes | `smartpi` (the only adapter) |
+| `source` | yes | repository name (machine config) holding the arm trees |
+| `arms` | yes | mapping name -> arm (below), at least one |
+| `reference_arm` | yes | the arm the others are judged against (one of `arms`) |
+| `dependencies` | no | name -> `{ref, import_root: "."}`: repositories imported by the arms (`vtherm_api`, `import_root: src`) |
+| `cells` | no* | name -> cell (below) |
+| `seeds` | no* | list of integers (noise streams); the noise floor comes from the spread of the reference over seeds |
+| `duration_h` | no* | simulated hours per run (positive number); 288 is the usual length |
+| `clock` | no | `{start_local: "HH:MM"}` wall clock at t = 0 (default `"06:00"`), quoted |
+| `handler` | no | `product` (default): the arm's own plugin handler through the `vtherm_api` contract; `legacy_bench_replica`: reproduces the old bench chain, only for bit-identical reruns of old results |
+| `algorithm_options` | no | smartpi: `name` (default `vtbench`), `home_position: [lat, lon]` (a valid position on the simulated calendar; the plant has no sun); `product`: `config: {plugin option: value}` (keys of the plugin's `DEFAULT_OPTIONS`, unknown keys are errors; the learning start is NOT set here but in the cell); `legacy_bench_replica`: `room_model` (default false). An option of the wrong mode is an error |
+| `pilot` | no | `{cells: [...], seeds: [...], arms: [...] (default all), duration_h}` |
+| evaluation keys | no | `metrics`, `tables`, `rules`, `precondition`, `validity`, `reported_cells`, `evaluation` (below) |
+
+(*) not required by `validate`, but a lot needs all three.
+
+Arm: `{ref (required), patch, untracked, note}`. `ref` is a commit or any ref git resolves in the source repository;
+use a commit hash (a moving branch name changes the freeze). `patch`: path in the bench folder to a `git apply`
+diff of the tree at `ref`; if its header holds `# head: <40-hex sha>` it must equal the commit of `ref`.
+`untracked`: path to a tar archive extracted over the tree (new files). Variant arms are usually the same `ref` with
+a patch. The snapshots are read-only: never try to edit an arm in the cache; make a patch.
+
+Cell (all keys but the last four required): `plant`, `emitter`, `sensor`, `actuator` (catalog names), `outdoor`
+(`{constant_c: number}`, the only program), `setpoint` (`{daily: [{at: "HH:MM", c: number}, ...]}`, quoted times,
+repeated every day), `mode` (`HEAT` default or `COOL`), `start` (`{learning_start: bootstrap}`, default `bootstrap`),
+`legacy` (`noise_stream_key`, `queue_marks_h`, `note`: only for reproducing the old chain), `note`.
+
+Evaluation sections (details and semantics: `docs/evaluation.md`):
+- `metrics`: `<instance>: {function, params, note}`; values are addressed as `<instance>.<value name>`.
+- `tables`: `<table>: {params}` of a table defined in the bench `metrics.py`.
+- `rules`: `<name>: {kind: no_worse | gain | all_of, ...}`, see Rules below.
+- `precondition`: list of `{kind: reference_value, value, at_most|at_least, in: any|all, cells}` or
+  `{kind: table, table, check}`; if it fails there is no verdict.
+- `validity`: `record_values: {arm: {record path: expected}}` and `identical_until: {event: {channel, above},
+  ignore_channels: [...]}` (each variant run equals its reference run until its first event).
+- `reported_cells`: cells computed but never judged (COOL cells are never judged anyway).
+- `evaluation`: `max_violation_share` (default 0.10), `undetermined: floor | none` (default `floor`).
+
+Minimal working bench (product handler; checked with `validate`, 2 arms x 1 cell x 4 seeds = 8 runs):
+
+```yaml
+name: example_two_arms
+question: >
+  Does the candidate arm regulate the slow room no worse than the baseline arm, and learn b closer to the truth?
+algorithm: smartpi
+source: vtherm_smartpi
+reference_arm: baseline
+arms:
+  baseline: {ref: 4ef2c533ea}
+  candidate: {ref: cd8df41f7a, note: next commit under test}    # or the same ref + patch: arms/candidate.patch
+dependencies:
+  vtherm_api: {ref: 4e37c6f05d279e0740eb0e7183166db98e331c73, import_root: src}
+duration_h: 288
+seeds: [2701, 2702, 2703, 2704]
+clock: {start_local: "06:00"}
+algorithm_options:
+  home_position: [47.0, -30.0]
+cells:
+  slow_room_outdoor_10c:
+    plant: two_node_slow_heavy_walls
+    emitter: delay_70s_lag_520s
+    sensor: precise_0p01_noise_0p02_heartbeat_10min
+    actuator: switch_cycle_10min
+    outdoor: {constant_c: 10.0}
+    setpoint: {daily: [{at: "06:00", c: 20.0}, {at: "22:00", c: 18.0}]}
+    start: {learning_start: bootstrap}
+pilot: {cells: [slow_room_outdoor_10c], seeds: [2799], duration_h: 48}
+metrics:
+  b_accuracy: {function: model_accuracy, params: {parameter: b, from_h: 150, to_h: 288}}
+  learning: {function: learning_timings}
+  settled: {function: settled_regulation, params: {from_h: 150}}
+  comfort: {function: comfort_grid_b, params: {from_h: 150, to_h: null}}
+rules:
+  b_closer: {kind: gain, value: b_accuracy.abs_rel_mean, condition: {below_reference_by: 0.01}, share: 1.0}
+  rms_no_worse: {kind: no_worse, value: settled.rms, role: part}
+  overshoot_no_worse: {kind: no_worse, value: comfort.overshoot, tolerance: {absolute: 0.10}, neutral: 0.15,
+                       missing: not_judged, role: part}
+  regulation: {kind: all_of, rules: [rms_no_worse, overshoot_no_worse]}
+evaluation: {max_violation_share: 0.10, undetermined: floor}
+```
+
+A complete real bench (patched arms, tables, validity, precondition) is `slow_room_b_episode_cut` (legacy handler).
+
+## Catalog (`catalog/*.yaml`, one mapping per kind; names describe the physics)
+
+- plants: `two_node_slow_heavy_walls` (two-node room, 1500 W, air + heavy walls, slow: a 0.037 C/min at full power).
+- emitters: `delay_70s_lag_520s` (70 s pure delay then one 520 s first-order lag: electric convector class).
+- sensors: `precise_0p01_noise_0p02_heartbeat_10min` (0.01 C resolution, +-0.02 C uniform noise, report on change at
+  most every 30 s, 10 min heartbeat).
+- actuators: `switch_cycle_10min` (one on/off switch driven by the VT cycle scheduler, 10 min cycle).
+
+Engine support today: plant kinds `one_node`/`two_node`, actuator kind `switch`, constant outdoor, daily setpoint. A
+new component = a new catalog entry (strict fields: `FIELDS` in `src/vtbench/catalog/__init__.py`) with a physical
+name. Never edit an entry used by a frozen bench (it changes its freeze).
+
+## Metrics, rules, bench-local metrics
+
+Library metrics (`params` times in hours from the run start, `to_h: null` = end of run); channels a metric reads are
+`grid.*` (1-min plant grid: `t, air, setpoint, energy_j`), `calc.*` (one value per algorithm calculation: `t, air,
+published, setpoint, kp, ki, integral, u_ff, on_percent, integral_mode, a, b, u_cmd, u_p, in_deadband, in_core_band,
+hvac_off, integral_hold_source, deadband_p_mode, b_history_len, b_windows_seen, b_windows_dropped, b_held,
+b_ok_count`), `state.*` (`guard_cut`, `deadband_integral`) and `record.*` (run record paths). A channel that was not
+recorded is an error (`MissingChannel`), never a NaN.
+
+| Metric | Values | Needs |
+|---|---|---|
+| `model_accuracy` (`parameter` a\|b, `from_h`, `to_h`) | `abs_rel_mean, rel_mean, rel_std, final_rel, final_abs_rel, changes` | `calc.t`, `calc.<parameter>`, `record.truth.<parameter>` |
+| `drift_time` (`change_h`, `parameter`, `near`) | `stay_h, first_h, abs_rel_after, censored_h` | same as above |
+| `learning_timings` (`published_channel`, `stage_end`, `response_model_channel`) | `first_published_h, first_published_censored_h, stage_end_h, stage_end_censored_h` (+ `response_model_*`) | `calc.t`, `calc.b_ok_count`, `record.algorithm.first_stable_h` |
+| `settled_regulation` (`from_h`, `lag_min`, ...) | `n_windows, abs_mean_err, mean_err, rms, p2p, shell_share, swing, crossings_per_h, cmd_std, mean_cmd, ki_integral_range, ki_integral_net` | `grid.*`, `record.setpoint_changes`, `record.algorithm.deadband_c`, `record.algorithm.first_stable_h`, `calc.t/on_percent/ki/integral` |
+| `comfort_grid_b` (`from_h`, `to_h`, `burn_in_h`, ...) | `overshoot, steady_error, lateness_min, cut_undershoot, n_cuts, n_rises` | `grid.t/air/setpoint`, `calc.t`, `state.guard_cut` |
+| `b_episode_counters` | `count, seen, dropped, dropped_share_overall, dropped_share_mean, seen_per_episode, cut_share, held_end` | `record.probes.estimator_state.end` |
+| `pulse_comfort` | `count, max_above_c, mean_above_c, max_below_c, mean_below_c, minutes_above` | `record.probes.pulses`, `grid.*` |
+| `calibration_outcome` | `requested_h, duration_h, outcome, pulses, applied_<name>` | `record.probes.calibration` |
+
+Regulation and comfort metrics are signed by the demand (COOL runs mirrored). Parameters of each function and their
+defaults are in its docstring in `src/vtbench/metrics/library.py`.
+
+Rules (per cell and per value; group value = mean over seeds; noise floor = range of the reference arm over seeds;
+tolerance = `max(tolerance.absolute, tolerance.floor_factor x floor)`, default `max(0.01, 2 x floor)`):
+- `no_worse`: `value` or `values`, `direction` (`lower_is_better` default | `higher_is_better`), `tolerance:
+  {absolute, floor_factor}`, `neutral` (limit never stricter than it), `gross_factor`, `missing: violation |
+  not_judged`, `missing_run_value`, `max_violation_share`, `cells`, `role`, `note`.
+- `gain`: `condition` (required: `{below_reference_by: x}`, `{above_reference_by: x}` or `closer_to_zero`), `value(s)`,
+  `share` (default 0.5 of the groups), `cells`, `role`, `note`.
+- `all_of`: `rules: [names]` (members cannot be `all_of`), `role`, `note`.
+- `role`: `guard` (a failure rejects; default of `no_worse`, `all_of`), `gain` (needed to adopt; default of `gain`),
+  `part` (counts only through an `all_of`), `reported` (computed, not in the verdict).
+- Verdicts: `ADOPT`, `REJECTED (failing guards)`, `NO GAIN`, `UNDETERMINED (add seeds)`, `NO VERDICT (precondition not
+  met)`, `INVALID (validity)`. Adoption stays the owner's decision.
+
+Bench-local metrics: a `metrics.py` in the bench folder (part of the evaluation freeze) registers
+`@metric(name, requires=[channels or a callable of params])` functions `f(run, **params) -> dict` and
+`@table(name)` functions `f(context, **params) -> dict` (all runs of the lot, records and metric values, not traces).
+Import from `vtbench.metrics` (`metric`, `table`) and `vtbench.metrics.signals`; names may not clash with the library.
+Use `run.channel("calc.b")`, `run.channel("record.truth.b")`, `run.duration_h`, `run.demand_signed(...)`. Then declare
+the function in `metrics:` with `function: <name>`. Example: `slow_room_b_episode_cut/metrics.py`.
+
+## Outputs
+
+- Run folder `<cache>/runs/<bench>/<freeze id>/<arm>/<cell>/seed_<n>/`: `trace.npz` (arrays `grid_*`, `trace_*`,
+  `calc` + `calc_fields`, `cycles` + `cycle_fields`), `record.json` (spec, truth, algorithm summary, probes, counters,
+  `freeze_id`, arm snapshot, imports), `metrics.json` (metric values tagged with the evaluation id), `error.json` (a
+  failed run: traceback; the run is not done).
+- Lot folder: `progress.jsonl` (append-only JSON lines: `start`, `worker_start`, `run_start`, `run_done` with
+  `wall_s`, `run_failed`, `end`), `lot.json` (summary, `freeze_ok_after`), `logs/worker_<i>_<arm>.log`.
+- `<bench>/results/eval.json` (verdicts, validity, precondition, rules, groups, tables, `failed_runs`) and
+  `eval.md` (verdicts, validity, precondition, rules per variant, group values, one section per bench table; it states
+  the freeze and evaluation ids and whether the freeze was checked).
+
+## Rules for agents
+
+- ONE heavy job at a time on the machine (8 GB RAM): a `lot`, a `pilot`, a long `run`, or a full pytest
+  suite. Never start a second beside it, and never beside simulations from another repository.
+- Run `lot` (and long `pilot`/`run`) as a background task of the session (`run_in_background`), then do nothing
+  else heavy and DO NOT POLL it: wait for the completion notification. Read `lot.json` / the summary line afterwards.
+  Detached `setsid nohup` only if the run must outlive the session, and say so.
+- Never edit a frozen bench (`bench.yaml`, patches, `metrics.py`) after a lot without refreezing, and say what
+  changed (run inputs: new lot; evaluation only: same runs). Never edit files under `<cache>/arms/` or the run folders.
+- Declare before running: question, arms, rules and tolerances go in `bench.yaml` before the lot; one question
+  per bench.
+- Naming: clear descriptive names for benches, arms, cells, metrics and rules (`b_episode_cut_25pct`,
+  `slow_room_outdoor_10c`), never codes or ids like `b6`, `V`, `CR25` (old codes: `docs/legacy_names.md`).
+- Privacy: no personal names, no room nicknames, no Home Assistant entity ids or real device names in the tool, its
+  catalog, benches that may be committed, docs or commit messages. Catalog names describe physics.
+- Commits are allowed in this repository (a hook pushes). Never commit `<cache>` data. Run the tests once after a
+  change to the tool: `~/.venvs/vtbench/bin/python -m pytest -q` (about 25 s).
+
+## Common errors
+
+| Message | Cause and fix |
+|---|---|
+| `<file>: unknown keys [...]` / `missing keys [...]` | typo or missing key in a strict mapping; the message names the section |
+| `machine configuration not found: <path>` | create `~/.config/vtbench/config.yaml` (Setup) |
+| `repository 'X' is not declared in the machine configuration` | add the repository under `repositories:` |
+| `ref 'X' is not a commit` | the ref does not exist in that clone (fetch it, or use a full hash) |
+| `patch made on <sha>, arm ref resolves to <sha>` | the patch header `# head:` differs from `ref`: set `ref` to that commit |
+| `git apply <patch> failed` | the patch does not apply to the tree at `ref` |
+| `import isolation FAILED` / `loaded from ... (expected under ...)` | an arm imports code from outside its snapshot (e.g. a copy installed in the venv): fix the environment, not the bench |
+| `unknown plant 'X' (known: [...])` (also emitter, sensor, actuator) | catalog name typo; seen at `freeze`/`pilot`/`run`, not at `validate` |
+| `freeze MISMATCH ... the lot does not start` | listed differences changed since `freeze`: refreeze (see Workflow) |
+| `no freeze recorded and no --runs folder given` | run `freeze` (and the lot) first, or `eval --runs DIR` |
+| `bench metrics.py redefines library names` / `unknown metric 'X'` | function name typo, not defined in `metrics.py`, or a bench metric reusing a library name |
+| `value 'x.y' is not <metric instance>.<value name> of a declared metric` | the rule names a metric instance that is not in `metrics:` |
+| `run ...: channels not recorded: ...` (`MissingChannel`) | the arm/handler does not record the channel the metric needs: pick another metric or channel param |
+| `smartpi options [...] do not apply to the handler mode` / `unknown SmartPI plugin options` / `learning start is set by the cell` | option of the other handler mode, not a plugin option key, or a learning start given outside the cell |
+| `N failed` / `N missing` in the `eval` summary line | failed or absent runs (validity fails): see `error.json`, rerun `lot` (resumes) |
+
+## Adding an algorithm adapter
+
+An adapter lives in `src/vtbench/algorithms/` (`base.py` defines `AlgorithmAdapter`: `name`, `import_check` = arm
+package and modules to import, `calc_states`, `dependency_packages`, plus the handler factory and the recorded channels
+as in `smartpi.py`). `product_handler.py` drives any plugin handler through the `vtherm_api` contract; private
+algorithm names stay in the adapter module only. Follow `docs/smartpi_adapter.md` (what is real product code, what is
+simulated, probes) and add tests in `tests/`.
