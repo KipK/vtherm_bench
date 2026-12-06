@@ -113,7 +113,10 @@ class RunSpec:
     # No-op queue events of the old engine (start of its metric window): each one advances the plant to its time
     # and records a trace point. Kept only to reproduce old results bit for bit.
     queue_marks_s: tuple[float, ...] = ()
+    # Algorithm options of the run: the bench's, with the arm's and the cell's on top.
     algorithm_options: dict[str, Any] = field(default_factory=dict)
+    # Timed service calls of the algorithm: (time s, service name, data), sorted by time.
+    events: tuple[tuple[float, str, dict], ...] = ()
     # How the algorithm is driven: "product" (the arm's own handler through the plugin contract) or a bench replica
     # named by the adapter (for example "legacy_bench_replica").
     handler: str = "product"

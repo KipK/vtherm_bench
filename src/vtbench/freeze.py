@@ -4,7 +4,7 @@
 
 - ``runs``: what can change a run: the description without its evaluation and documentation sections, the files of the
   arms (patches, archives), every arm and dependency snapshot, the catalog entries of the cells, the simulation code of
-  the tool and the Python environment. Its hash is the freeze id, which names the run data: a lot skips the runs
+  the tool (without the modules of the other algorithm adapters) and the Python environment. Its hash is the freeze id, which names the run data: a lot skips the runs
   already recorded under it.
 - ``evaluation``: what can change the evaluation of the same runs: the evaluation sections of the description, the
   bench's ``metrics.py`` and the metric and evaluation code of the tool. Its hash is the evaluation id.
@@ -69,13 +69,22 @@ def _is_simulation_code(rel: str) -> bool:
     return not rel.startswith(EVALUATION_CODE) and not rel.startswith(OTHER_CODE)
 
 
+def _other_adapter_files(algorithm: str) -> frozenset[str]:
+    """Source files of the algorithm adapters other than ``algorithm``: they never run in its benches."""
+    from .algorithms.base import all_adapters
+
+    return frozenset(f for name, adapter in all_adapters().items() if name != algorithm
+                     for f in adapter.source_files)
+
+
 def tool_record() -> dict:
     digest, count = tree_digest(_package_root())
     return {"version": __version__, "source_sha256": digest, "source_file_count": count}
 
 
-def simulation_code_record() -> dict:
-    digest, count = tree_digest(_package_root(), include=_is_simulation_code)
+def simulation_code_record(algorithm: str) -> dict:
+    others = _other_adapter_files(algorithm)
+    digest, count = tree_digest(_package_root(), include=lambda rel: _is_simulation_code(rel) and rel not in others)
     return {"version": __version__, "sha256": digest, "file_count": count}
 
 
@@ -107,7 +116,7 @@ def compute_freeze(description: BenchDescription, trees: BenchTrees) -> dict:
             "arms": {name: snap.as_record() for name, snap in sorted(trees.arms.items())},
             "dependencies": {name: snap.as_record() for name, snap in sorted(trees.dependencies.items())},
             "catalog": catalog_record(description),
-            "simulation_code": simulation_code_record(),
+            "simulation_code": simulation_code_record(description.algorithm),
             "environment": environment_record(),
         },
         "evaluation": {

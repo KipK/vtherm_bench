@@ -54,7 +54,8 @@ class ProductHandlerDriver:
 
     def __init__(self, sim: "Simulation", spec: "RunSpec", *, factory: Any, hvac_modes: tuple, name: str,
                  home_position: tuple[float, float] | None, entry_infos: dict, plugin_entries: list[SimConfigEntry],
-                 module_prefixes: tuple[str, ...], on_algorithm: Callable[[Any], None]) -> None:
+                 module_prefixes: tuple[str, ...], on_algorithm: Callable[[Any], None],
+                 runtime_class: type[ThermostatRuntime] = ThermostatRuntime) -> None:
         self.sim = sim
         self.spec = spec
         self.hvac_modes = hvac_modes
@@ -64,6 +65,7 @@ class ProductHandlerDriver:
         self._entry_infos = entry_infos
         self._module_prefixes = module_prefixes
         self._on_algorithm = on_algorithm
+        self._runtime_class = runtime_class
         lat, lon = (None, None) if home_position is None else (float(home_position[0]), float(home_position[1]))
         self.hass = SimHass(sim, SimConfig(latitude=lat, longitude=lon, time_zone=fixed_time_zone(spec.start_local)),
                             materialise_store_writes=spec.materialise_store_writes)
@@ -83,7 +85,7 @@ class ProductHandlerDriver:
     def attach(self, thermostat, scheduler) -> None:
         self.thermostat, self.scheduler = thermostat, scheduler
         self._patches = home_assistant_patches(self.hass, self._module_prefixes)
-        runtime = self.runtime = ThermostatRuntime(
+        runtime = self.runtime = self._runtime_class(
             thermostat, scheduler, self.hass, name=self._name, unique_id=self._name, entry_infos=self._entry_infos,
             cycle_min=self.spec.actuator.cycle_min, hvac_modes=self.hvac_modes)
         self.sim.after_event_hooks.append(self.hass.drain_tasks)
@@ -91,7 +93,11 @@ class ProductHandlerDriver:
         handler.init_algorithm()
         self._on_algorithm(runtime.prop_algorithm)
         handler.on_scheduler_ready(runtime.cycle_scheduler)
+        self.after_scheduler_ready()
         run_coroutine(handler.async_added_to_hass())
+
+    def after_scheduler_ready(self) -> None:
+        """Hook of the adapter once the handler registered its scheduler callbacks (read-only observers)."""
 
     def finish(self) -> None:
         if self._patches is not None:
@@ -116,6 +122,10 @@ class ProductHandlerDriver:
 
     def on_timer(self, t: float, data) -> None:  # pragma: no cover
         raise RuntimeError("the product handler's timers are runtime timers")
+
+    def call_service(self, service: str, data: dict) -> None:
+        """A service call of a timed event (``services`` of the adapter)."""
+        raise ValueError(f"the algorithm has no service '{service}'")
 
     def after_control_step(self) -> None:
         """Hook of the adapter after each control and each recalculation (HVAC not off)."""

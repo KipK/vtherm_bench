@@ -19,6 +19,12 @@ every wait instantaneous:
   round trip); a load of a key written that way fails loudly.
 - ``hass.states.get``: states set by the simulation (timed events), None for any other entity.
 - ``hass.bus.async_fire``, persistent notifications and repair issues: recorded with the simulated time.
+- ``hass.services.async_call``: recorded with the simulated time; no service runs (the only services the products
+  call are notifications).
+- ``hass.config``: home position, time zone, language, unit system in Celsius (``units.temperature_unit``) and a
+  configuration folder that does not exist (``path()``: the products only test there for files of old versions).
+- ``hass.config_entries.async_update_entry``: the entry's data or options replaced in memory and the change recorded
+  (time, entry, changed keys and their values); no update listener runs (no reload).
 - translations: none (the product code falls back to its own texts).
 - ``homeassistant.util.dt.now`` / ``utcnow``: the simulated wall clock.
 
@@ -96,15 +102,33 @@ class SimTask:
 
 
 # -- configuration, states, bus, config entries --------------------------------------------------------------------
+@dataclass(frozen=True)
+class SimUnits:
+    """``hass.config.units``: the metric system (temperatures in Celsius)."""
+
+    temperature_unit: str = "°C"
+
+
+# Configuration folder of the simulated Home Assistant: an absolute path that never exists.
+SIM_CONFIG_DIR = "/nonexistent/vtbench-home-assistant-config"
+
+
 @dataclass
 class SimConfig:
-    """``hass.config``: home position, time zone, language."""
+    """``hass.config``: home position, time zone, language, units, configuration folder."""
 
     latitude: float | None = None
     longitude: float | None = None
     time_zone: str = "UTC"
     language: str = "en"
     components: set = field(default_factory=set)
+    units: SimUnits = field(default_factory=SimUnits)
+    config_dir: str = SIM_CONFIG_DIR
+
+    def path(self, *parts: str) -> str:
+        import os
+
+        return os.path.join(self.config_dir, *parts)
 
 
 @dataclass
@@ -153,9 +177,23 @@ class SimConfigEntry:
     disabled_by: Any = None
 
 
+class SimServices:
+    """``hass.services``: calls recorded, nothing run."""
+
+    def __init__(self, hass: "SimHass") -> None:
+        self._hass = hass
+        self.calls: list[list] = []          # [t, domain, service, data]
+
+    async def async_call(self, domain: str, service: str, service_data: dict | None = None, blocking: bool = False,
+                         *args, **kwargs) -> None:
+        self.calls.append([self._hass.sim_time(), str(domain), str(service), dict(service_data or {})])
+
+
 class SimConfigEntries:
-    def __init__(self) -> None:
+    def __init__(self, hass: "SimHass | None" = None) -> None:
+        self._hass = hass
         self._entries: list[SimConfigEntry] = []
+        self.updates: list[list] = []        # [t, entry id, part ("data" | "options"), {changed key: new value}]
 
     def add(self, entry: SimConfigEntry) -> None:
         if not entry.entry_id:
@@ -170,6 +208,28 @@ class SimConfigEntries:
     def async_get_entry(self, entry_id: str) -> SimConfigEntry | None:
         return next((e for e in self._entries if e.entry_id == entry_id), None)
 
+    def async_update_entry(self, entry: SimConfigEntry, *, data: dict | None = None, options: dict | None = None,
+                           title: str | None = None, **kwargs) -> bool:
+        """Replace the entry's data and options (no update listener, no reload); return whether anything changed."""
+        if kwargs:
+            raise NotImplementedError(f"config entry update of {sorted(kwargs)} is not simulated")
+        changed = False
+        t = self._hass.sim_time() if self._hass is not None else 0.0
+        for part, new in (("data", data), ("options", options)):
+            if new is None:
+                continue
+            old = getattr(entry, part)
+            diff = {k: v for k, v in new.items() if k not in old or old[k] != v}
+            removed = sorted(set(old) - set(new))
+            if diff or removed:
+                changed = True
+                self.updates.append([t, entry.entry_id, part, {**diff, **{k: None for k in removed}}])
+                setattr(entry, part, dict(new))
+        if title is not None and title != entry.title:
+            entry.title = title
+            changed = True
+        return changed
+
 
 # -- hass ----------------------------------------------------------------------------------------------------------
 class SimHass:
@@ -182,7 +242,8 @@ class SimHass:
         self.data: dict = {}
         self.states = SimStates(self)
         self.bus = SimBus(self)
-        self.config_entries = SimConfigEntries()
+        self.services = SimServices(self)
+        self.config_entries = SimConfigEntries(self)
         self.storage: dict[str, Any] = {}          # Store key -> data as a restart would read it
         self.notifications: list[list] = []         # [t, action, notification id, title]
         self.issues: list[list] = []                # [t, action, domain, issue id]

@@ -39,6 +39,9 @@ class ArmSpec:
     patch: Path | None = None
     untracked: Path | None = None
     note: str = ""
+    # Algorithm options of this arm (same keys as ``algorithm_options``): two arms of the same tree with different
+    # options are two arms.
+    options: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,10 @@ class CellSpec:
     start: dict = field(default_factory=dict)
     legacy: dict = field(default_factory=dict)
     note: str = ""
+    # Algorithm options of this cell (same keys as ``algorithm_options``), for example a configured starting value.
+    options: dict = field(default_factory=dict)
+    # Timed service calls: (hour from the start, service name of the algorithm adapter, service data).
+    events: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -191,13 +198,14 @@ def load_description(target: Path) -> BenchDescription:
     for arm_name, arm_data in arms_data.items():
         where = f"arms.{arm_name}"
         _check_name(where, arm_name)
-        spec = _check_keys(where, arm_data, required={"ref"}, optional={"patch", "untracked", "note"})
+        spec = _check_keys(where, arm_data, required={"ref"}, optional={"patch", "untracked", "note", "options"})
         arms[arm_name] = ArmSpec(
             name=arm_name,
             ref=_ref(where, spec["ref"]),
             patch=_bench_file(folder, f"{where}.patch", spec["patch"]) if "patch" in spec else None,
             untracked=_bench_file(folder, f"{where}.untracked", spec["untracked"]) if "untracked" in spec else None,
             note=str(spec.get("note", "")),
+            options=_options(f"{where}.options", spec.get("options")),
         )
     reference_arm = top["reference_arm"]
     if reference_arm not in arms:
@@ -222,6 +230,10 @@ def load_description(target: Path) -> BenchDescription:
     options = top.get("algorithm_options") or {}
     if not isinstance(options, dict):
         raise DescriptionError("algorithm_options: expected a mapping")
+    options = _options("algorithm_options", options)
+    for arm in arms.values():
+        for cell in cells.values():
+            merge_options(options, arm.options, cell.options, where=f"arm {arm.name}, cell {cell.name}")
     pilot = _pilot(top.get("pilot"), arms, cells) if top.get("pilot") is not None else None
     return BenchDescription(
         path=path,
@@ -263,7 +275,61 @@ def _pilot(data: Any, arms: dict, cells: dict) -> PilotSpec:
 
 
 CELL_REQUIRED = {"plant", "emitter", "sensor", "actuator", "outdoor", "setpoint"}
-CELL_OPTIONAL = {"mode", "start", "legacy", "note"}
+CELL_OPTIONAL = {"mode", "start", "legacy", "note", "options", "events"}
+# Option keys whose values are mappings merged key by key (bench < arm, bench < cell).
+MERGED_OPTION_KEYS = ("config",)
+
+
+def _options(where: str, data: Any) -> dict:
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise DescriptionError(f"{where}: expected a mapping of algorithm options")
+    for key in MERGED_OPTION_KEYS:
+        if key in data and not isinstance(data[key], dict):
+            raise DescriptionError(f"{where}.{key}: expected a mapping")
+    return dict(data)
+
+
+def merge_options(bench: dict, arm: dict, cell: dict, *, where: str = "") -> dict:
+    """Algorithm options of one run: the bench's, then the arm's and the cell's on top.
+
+    ``config`` mappings are merged key by key. An option (or a ``config`` key) given by both the arm and the cell is
+    an error: neither may silently win.
+    """
+    out = {k: (dict(v) if k in MERGED_OPTION_KEYS and isinstance(v, dict) else v) for k, v in bench.items()}
+    for key in set(arm) & set(cell):
+        if key not in MERGED_OPTION_KEYS:
+            raise DescriptionError(f"{where}: option '{key}' is set by both the arm and the cell")
+        both = sorted(set(arm[key]) & set(cell[key]))
+        if both:
+            raise DescriptionError(f"{where}: {key} keys {both} are set by both the arm and the cell")
+    for source in (arm, cell):
+        for key, value in source.items():
+            if key in MERGED_OPTION_KEYS:
+                out[key] = {**(out.get(key) or {}), **value}
+            else:
+                out[key] = value
+    return out
+
+
+def _events(where: str, data: Any) -> tuple:
+    if data is None:
+        return ()
+    if not isinstance(data, list):
+        raise DescriptionError(f"{where}: expected a list of timed events")
+    out = []
+    for i, item in enumerate(data):
+        spec = _check_keys(f"{where}[{i}]", item, {"at_h", "service"}, {"data", "note"})
+        at_h = spec["at_h"]
+        if not isinstance(at_h, (int, float)) or isinstance(at_h, bool) or at_h < 0:
+            raise DescriptionError(f"{where}[{i}].at_h: expected a number of hours >= 0")
+        _check_name(f"{where}[{i}].service", spec["service"])
+        payload = spec.get("data") or {}
+        if not isinstance(payload, dict):
+            raise DescriptionError(f"{where}[{i}].data: expected a mapping")
+        out.append((float(at_h), str(spec["service"]), dict(payload)))
+    return tuple(sorted(out, key=lambda e: e[0]))
 
 
 def _cell(name: str, data: Any) -> CellSpec:
@@ -291,4 +357,6 @@ def _cell(name: str, data: Any) -> CellSpec:
                          {"noise_stream_key", "queue_marks_h", "note"})
     return CellSpec(name=name, plant=spec["plant"], emitter=spec["emitter"], sensor=spec["sensor"],
                     actuator=spec["actuator"], outdoor=dict(outdoor), setpoint=dict(setpoint), mode=mode,
-                    start=dict(start), legacy=dict(legacy), note=str(spec.get("note", "")))
+                    start=dict(start), legacy=dict(legacy), note=str(spec.get("note", "")),
+                    options=_options(f"{where}.options", spec.get("options")),
+                    events=_events(f"{where}.events", spec.get("events")))

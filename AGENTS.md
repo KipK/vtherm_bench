@@ -4,7 +4,8 @@
 (source trees at git refs, optionally patched), cells (plant + emitter + sensor + actuator + outdoor + setpoint
 program), seeds, metrics and pass/fail rules. The tool snapshots the arms, simulates every arm x cell x seed in a
 process pool, then evaluates the rules into a verdict per variant arm (ADOPT, REJECTED, NO GAIN, ...).
-This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `docs/smartpi_adapter.md`.
+This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `docs/smartpi_adapter.md`,
+`docs/vt_tpi_adapter.md`.
 
 ## Setup
 
@@ -15,12 +16,15 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
 - Machine config `~/.config/vtbench/config.yaml` (or the path in `VTBENCH_CONFIG`, or the global flag
   `vtbench --config FILE <command>`, placed BEFORE the command):
   ```yaml
-  repositories: {vtherm_smartpi: /path/to/repo, vtherm_api: /path/to/repo}   # name -> local git clone
+  repositories:            # name -> local git clone
+    vtherm_smartpi: /path/to/repo
+    vtherm_api: /path/to/repo
+    versatile_thermostat: /path/to/repo       # arms of the vt_tpi adapter
   cache_dir: ~/.cache/vtbench
   ```
   Only these two keys exist. Every `source` and `dependencies` name of a bench must be a key of `repositories`.
 - Cache `<cache_dir>/`: `arms/<source>-<commit10>-<key12>/` (read-only snapshots of arms and dependencies, shared by
-  all benches, built once); `runs/<bench>/<freeze id>/` (the lot), `runs/<bench>/pilot/`, `runs/<bench>/unfrozen/`
+  all benches, built once; tracked symbolic links pointing outside the tree are left out and listed in the manifest); `runs/<bench>/<freeze id>/` (the lot), `runs/<bench>/pilot/`, `runs/<bench>/unfrozen/`
   (single `run`s). `VTBENCH_CATALOG` overrides the catalog folder.
 - `<bench>` argument of every command: the bench folder or its `bench.yaml`. Paths inside `bench.yaml` are relative to
   the bench folder and may not leave it.
@@ -30,8 +34,9 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
 ## Workflow
 
 1. Create `<somewhere>/<bench_name>/bench.yaml` (section "bench.yaml"); put patches in `arms/` of the folder.
-2. `vtbench validate <bench>`: schema, metrics, rules (fast, no machine config needed). It does NOT check catalog
-   names, git refs, or that `duration_h`/`cells`/`seeds` are given: those fail later (`snapshot`, `freeze`, `lot`).
+2. `vtbench validate <bench>`: schema, presence of `duration_h`/`cells`/`seeds`, catalog names, options of every
+   arm x cell, timed events, metrics, rules (fast, no machine config needed). It does NOT check git refs (`snapshot`)
+   nor the product's own option keys (checked when a run builds the handler: run the pilot).
 3. `vtbench snapshot <bench>`: builds the arm trees (git archive of the ref, patch, untracked tarball) and checks that
    the arm package and `vtherm_api` import from the snapshots only. Cached: reruns are instant.
 4. `vtbench pilot <bench>`: the `pilot` section (a few cheap runs, always rerun, never evaluated). Look at the
@@ -67,16 +72,16 @@ All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run d
 
 | Command | Flags | Effect and outputs |
 |---|---|---|
-| `validate` | | parse the description, metrics and rules; prints counts (arms, runs in the lot, metrics, rules) |
+| `validate` | | parse the description, lot inputs, catalog names, options, events, metrics and rules; prints counts (arms, runs in the lot, metrics, rules) |
 | `snapshot` | | build/find `<cache>/arms/*`; prints `built`/`cached` per arm and dependency, then isolation per arm |
 | `freeze` | `--check` | write `<bench>/freeze.json` (`freeze_id`, `evaluation_id`, hashes), or compare only |
 | `pilot` | `--jobs N` (3) | the `pilot` section into `<cache>/runs/<bench>/pilot/` (arms x seeds x cells, `duration_h` of the pilot or of the bench); no freeze needed |
 | `lot` | `--jobs N` (3) | every arm x seed x cell into `<cache>/runs/<bench>/<freeze id>/`, plus `progress.jsonl`, `lot.json`, `logs/` |
 | `eval` | `--runs DIR` (other runs folder), `--out DIR` (default `<bench>/results`), `--recompute` (all metrics again from the traces), `--no-freeze-check` | `eval.json`, `eval.md`; prints runs, failed, missing, validity, precondition, verdicts. Exit 0 whatever the verdict |
-| `clean` | `--all` | remove the pilot and the lots of other freezes; `--all` the current lot too |
+| `clean` | `--all` | remove the pilot and the lots of other freezes; `--all` the current lot too. Without a `freeze.json` it refuses (exit 1) unless `--all` |
 | `run` | `--arm A --cell C --seed N` (required), `--hours H`, `--out DIR`, `--materialise-store-writes` | ONE run in the current process (debug; needs no freeze) into `<cache>/runs/<bench>/unfrozen/<arm>/<cell>/seed_<N>/` or `--out`. A long run blocks: use `--hours` small |
 | `diff-traces` | `old new` | compare a run of the OLD bench chain (`runs/<key>.json` + `traces/<key>.npz`) with a run folder, bit for bit |
-| `diff-runs` | `first second` | compare two run folders of this tool, bit for bit (identity checks after a code change); prints IDENTICAL/DIFFERENT |
+| `diff-runs` | `first second`, `--ignore PATH` (repeatable dotted record path) | compare two run folders of this tool, bit for bit (identity checks after a code change, or of two arms that must run alike: `--ignore run --ignore arm --ignore spec.arm --ignore spec.algorithm_options`); prints IDENTICAL/DIFFERENT |
 
 `lot`/`pilot` use persistent worker processes (one arm each, `OMP_NUM_THREADS=1`). A failed run is recorded in
 `error.json`, the lot goes on, the exit code is 1.
@@ -91,32 +96,43 @@ work. Top level:
 |---|---|---|
 | `name` | yes | bench name = cache folder name (use the folder name) |
 | `question` | yes | the question the bench answers, one or two sentences |
-| `algorithm` | yes | `smartpi` (the only adapter) |
-| `source` | yes | repository name (machine config) holding the arm trees |
+| `algorithm` | yes | `smartpi` (SmartPI plugin) or `vt_tpi` (VT's built-in TPI and auto-TPI) |
+| `source` | yes | repository name (machine config) holding the arm trees (`vtherm_smartpi`, `versatile_thermostat`) |
 | `arms` | yes | mapping name -> arm (below), at least one |
 | `reference_arm` | yes | the arm the others are judged against (one of `arms`) |
 | `dependencies` | no | name -> `{ref, import_root: "."}`: repositories imported by the arms (`vtherm_api`, `import_root: src`) |
-| `cells` | no* | name -> cell (below) |
-| `seeds` | no* | list of integers (noise streams); the noise floor comes from the spread of the reference over seeds |
-| `duration_h` | no* | simulated hours per run (positive number); 288 is the usual length |
+| `cells` | yes* | name -> cell (below) |
+| `seeds` | yes* | list of integers (noise streams); the noise floor comes from the spread of the reference over seeds |
+| `duration_h` | yes* | simulated hours per run (positive number); 288 is the usual length |
 | `clock` | no | `{start_local: "HH:MM"}` wall clock at t = 0 (default `"06:00"`), quoted |
 | `handler` | no | `product` (default): the arm's own plugin handler through the `vtherm_api` contract; `legacy_bench_replica`: reproduces the old bench chain, only for bit-identical reruns of old results |
-| `algorithm_options` | no | smartpi: `name` (default `vtbench`), `home_position: [lat, lon]` (a valid position on the simulated calendar; the plant has no sun); `product`: `config: {plugin option: value}` (keys of the plugin's `DEFAULT_OPTIONS`, unknown keys are errors; the learning start is NOT set here but in the cell); `legacy_bench_replica`: `room_model` (default false). An option of the wrong mode is an error |
+| `algorithm_options` | no | smartpi: `name` (default `vtbench`), `home_position: [lat, lon]` (a valid position on the simulated calendar; the plant has no sun); `product`: `config: {plugin option: value}` (keys of the plugin's `DEFAULT_OPTIONS`, unknown keys are errors; the learning start is NOT set here but in the cell); `legacy_bench_replica`: `room_model` (default false). An option of the wrong mode is an error. vt_tpi: `name`, `config: {VT configuration key: value}` (values of the `CONF_*` constants of the arm's `const.py`; `tpi_coef_int`, `tpi_coef_ext` required; cycle and minimal delays belong to the actuator). Arms and cells may add their own `options` (below) |
 | `pilot` | no | `{cells: [...], seeds: [...], arms: [...] (default all), duration_h}` |
 | evaluation keys | no | `metrics`, `tables`, `rules`, `precondition`, `validity`, `reported_cells`, `evaluation` (below) |
 
-(*) not required by `validate`, but a lot needs all three.
+(*) required by `validate` (a lot needs all three); the schema alone accepts a description without them.
 
-Arm: `{ref (required), patch, untracked, note}`. `ref` is a commit or any ref git resolves in the source repository;
+Arm: `{ref (required), patch, untracked, options, note}`. `ref` is a commit or any ref git resolves in the source repository;
 use a commit hash (a moving branch name changes the freeze). `patch`: path in the bench folder to a `git apply`
 diff of the tree at `ref`; if its header holds `# head: <40-hex sha>` it must equal the commit of `ref`.
-`untracked`: path to a tar archive extracted over the tree (new files). Variant arms are usually the same `ref` with
-a patch. The snapshots are read-only: never try to edit an arm in the cache; make a patch.
+`untracked`: path to a tar archive extracted over the tree (new files). `options`: algorithm options of this arm
+(same keys as `algorithm_options`): the same tree with other options is another arm, sharing the snapshot. Variant
+arms are usually the same `ref` with a patch or other options. The snapshots are read-only: never try to edit an arm in the cache; make a patch.
 
-Cell (all keys but the last four required): `plant`, `emitter`, `sensor`, `actuator` (catalog names), `outdoor`
+Cell (the first six keys required): `plant`, `emitter`, `sensor`, `actuator` (catalog names), `outdoor`
 (`{constant_c: number}`, the only program), `setpoint` (`{daily: [{at: "HH:MM", c: number}, ...]}`, quoted times,
 repeated every day), `mode` (`HEAT` default or `COOL`), `start` (`{learning_start: bootstrap}`, default `bootstrap`),
-`legacy` (`noise_stream_key`, `queue_marks_h`, `note`: only for reproducing the old chain), `note`.
+`options` (algorithm options of this cell, e.g. a configured starting coefficient), `events` (timed service calls,
+below), `legacy` (`noise_stream_key`, `queue_marks_h`, `note`: only for reproducing the old chain), `note`.
+
+Options of a run: `algorithm_options`, then the arm's `options` and the cell's `options` on top; `config` mappings are
+merged key by key; an option (or `config` key) set by both the arm and the cell is an error.
+
+Timed events (cell `events`): `[{at_h: hours >= 0, service: name, data: {..}, note}]`, sorted by time; at that time
+the engine calls the algorithm's service, as a Home Assistant service call on the thermostat. Same-instant order:
+setpoint changes, then services, before the sensor sample. Services: smartpi none yet; vt_tpi
+`start_auto_tpi_learning` (`reinitialise`, default true) and `stop_auto_tpi_learning`. Plant changes, overrides,
+mode off/on and restarts do not exist yet.
 
 Evaluation sections (details and semantics: `docs/evaluation.md`):
 - `metrics`: `<instance>: {function, params, note}`; values are addressed as `<instance>.<value name>`.
@@ -173,6 +189,8 @@ evaluation: {max_violation_share: 0.10, undetermined: floor}
 ```
 
 A complete real bench (patched arms, tables, validity, precondition) is `slow_room_b_episode_cut` (legacy handler).
+A vt_tpi bench (arm and cell options, a timed service, coefficient metrics) is `auto_tpi_kext_start_weight`; the TPI
+probes, references and metric settings are in `docs/vt_tpi_adapter.md`.
 
 ## Catalog (`catalog/*.yaml`, one mapping per kind; names describe the physics)
 
@@ -200,8 +218,9 @@ recorded is an error (`MissingChannel`), never a NaN.
 | `model_accuracy` (`parameter` a\|b, `from_h`, `to_h`) | `abs_rel_mean, rel_mean, rel_std, final_rel, final_abs_rel, changes` | `calc.t`, `calc.<parameter>`, `record.truth.<parameter>` |
 | `drift_time` (`change_h`, `parameter`, `near`) | `stay_h, first_h, abs_rel_after, censored_h` | same as above |
 | `learning_timings` (`published_channel`, `stage_end`, `response_model_channel`) | `first_published_h, first_published_censored_h, stage_end_h, stage_end_censored_h` (+ `response_model_*`) | `calc.t`, `calc.b_ok_count`, `record.algorithm.first_stable_h` |
-| `settled_regulation` (`from_h`, `lag_min`, ...) | `n_windows, abs_mean_err, mean_err, rms, p2p, shell_share, swing, crossings_per_h, cmd_std, mean_cmd, ki_integral_range, ki_integral_net` | `grid.*`, `record.setpoint_changes`, `record.algorithm.deadband_c`, `record.algorithm.first_stable_h`, `calc.t/on_percent/ki/integral` |
-| `comfort_grid_b` (`from_h`, `to_h`, `burn_in_h`, ...) | `overshoot, steady_error, lateness_min, cut_undershoot, n_cuts, n_rises` | `grid.t/air/setpoint`, `calc.t`, `state.guard_cut` |
+| `settled_regulation` (`from_h`, `lag_min`, `deadband` (record path or number), `stage_end` (record path or null), `integral_terms` (false: no Ki x integral), ...) | `n_windows, abs_mean_err, mean_err, rms, p2p, shell_share, swing, crossings_per_h, cmd_std, mean_cmd, ki_integral_range, ki_integral_net` | `grid.*`, `record.setpoint_changes`, `record.algorithm.deadband_c`, `record.algorithm.first_stable_h`, `calc.t/on_percent/ki/integral` (defaults) |
+| `comfort_grid_b` (`from_h`, `to_h`, `burn_in_h`, `cut_state` (null: no cuts), ...) | `overshoot, steady_error, lateness_min, cut_undershoot, n_cuts, n_rises` | `grid.t/air/setpoint`, `calc.t`, `state.<cut_state>` |
+| `coefficient_tracking` (`channel`, `reference` (record path), `band` 0.20, `from_h`, `to_h`) | `settle_h` (None: outside the band at the end), `settle_censored_h`, `min_ratio, max_ratio, final_ratio, abs_rel_mean` | `calc.t`, the channel, the reference |
 | `b_episode_counters` | `count, seen, dropped, dropped_share_overall, dropped_share_mean, seen_per_episode, cut_share, held_end` | `record.probes.estimator_state.end` |
 | `pulse_comfort` | `count, max_above_c, mean_above_c, max_below_c, mean_below_c, minutes_above` | `record.probes.pulses`, `grid.*` |
 | `calibration_outcome` | `requested_h, duration_h, outcome, pulses, applied_<name>` | `record.probes.calibration` |
@@ -277,12 +296,21 @@ the function in `metrics:` with `function: <name>`. Example: `slow_room_b_episod
 | `value 'x.y' is not <metric instance>.<value name> of a declared metric` | the rule names a metric instance that is not in `metrics:` |
 | `run ...: channels not recorded: ...` (`MissingChannel`) | the arm/handler does not record the channel the metric needs: pick another metric or channel param |
 | `smartpi options [...] do not apply to the handler mode` / `unknown SmartPI plugin options` / `learning start is set by the cell` | option of the other handler mode, not a plugin option key, or a learning start given outside the cell |
+| `unknown VT configuration keys [...] for this arm` / `... are set by the cell's actuator` / `... are required` | vt_tpi `config`: a key this VT tree does not have (an option newer than the arm), a cycle or minimal delay key, or a missing `tpi_coef_int`/`tpi_coef_ext`; seen at the first run (pilot), not at `validate` |
+| `option 'x' is set by both the arm and the cell` | the same option in an arm's and a cell's `options`: keep it in one place |
+| `algorithm 'x' has no service 'y'` / `unknown data keys` | a cell event naming a service the adapter does not offer |
+| `a lot needs duration_h, seeds: not given` | `validate` requires the lot inputs |
+| `no freeze recorded ...: nothing removed` | `clean` without `freeze.json`: freeze first, or `clean --all` |
 | `N failed` / `N missing` in the `eval` summary line | failed or absent runs (validity fails): see `error.json`, rerun `lot` (resumes) |
 
 ## Adding an algorithm adapter
 
 An adapter lives in `src/vtbench/algorithms/` (`base.py` defines `AlgorithmAdapter`: `name`, `import_check` = arm
-package and modules to import, `calc_states`, `dependency_packages`, plus the handler factory and the recorded channels
-as in `smartpi.py`). `product_handler.py` drives any plugin handler through the `vtherm_api` contract; private
-algorithm names stay in the adapter module only. Follow `docs/smartpi_adapter.md` (what is real product code, what is
-simulated, probes) and add tests in `tests/`.
+package and modules to import, `calc_states`, `services` (timed event services and their data), `source_files` (its
+own modules: part of the freeze of its benches only), `dependency_packages`, plus `options()`, `create_handler()` and
+the recorded channels as in `smartpi.py` or `vt_tpi.py`). `product_handler.py` drives any handler through the
+`vtherm_api` handler contract (a plugin factory, or VT's built-in handler as `vt_tpi.py` does); private algorithm names
+stay in the adapter module only. Register the module in `all_adapters()` of `base.py`. Follow
+`docs/smartpi_adapter.md` / `docs/vt_tpi_adapter.md` (what is real product code, what is simulated, probes) and add
+tests in `tests/`. Anything the product needs that VT or Home Assistant does not provide in the simulation must fail
+loudly (a stand-in raising), never be invented.

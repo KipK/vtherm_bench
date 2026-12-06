@@ -15,7 +15,7 @@ from ..simulation.spec import (
     SensorSpec,
     StartSpec,
 )
-from .schema import BenchDescription, CellSpec, DescriptionError
+from .schema import BenchDescription, CellSpec, DescriptionError, merge_options
 
 
 def _room(name: str) -> RoomSpec:
@@ -83,7 +83,9 @@ def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
         start=StartSpec(learning_start=str(cell.start.get("learning_start", "bootstrap"))),
         streams=streams,
         queue_marks_s=tuple(float(h) * HOUR_S for h in cell.legacy.get("queue_marks_h", [])),
-        algorithm_options=dict(description.algorithm_options),
+        algorithm_options=merge_options(description.algorithm_options, description.arms[arm].options, cell.options,
+                                        where=f"arm {arm}, cell {cell_name}"),
+        events=tuple((float(h) * HOUR_S, service, dict(data)) for h, service, data in cell.events),
         handler=description.handler,
         start_local=description.start_local,
         # No timed event restarts Home Assistant yet (restart events come with the benches that need them): nothing

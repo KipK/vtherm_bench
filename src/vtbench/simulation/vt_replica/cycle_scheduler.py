@@ -4,7 +4,8 @@ Reproduces ``versatile_thermostat/cycle_scheduler.py`` at 5898669 for one switch
 a cycle is started with an on percent; the switch is on for ``int(on_percent * cycle)`` seconds; at the cycle end the
 pending request is replayed (``is_repeat``); a start without force only replaces the pending request while a cycle
 with an on time runs (an idle 0 % cycle is replaced at once when the request changes); a cancel closes the running
-cycle with its realised power (``on_cycle_completed``). Each started cycle emits a ``CYCLE_START`` receipt.
+cycle with its realised power (``on_cycle_completed``). Each started cycle calls the cycle start callbacks (on and
+off seconds, realised on share, mode), then emits a ``CYCLE_START`` receipt, in VT's order.
 """
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ class CycleScheduler:
         self.cycle_sec = cycle_min * 60.0
         self.min_activation_delay = min_on
         self.min_deactivation_delay = min_off
+        self.start_callbacks: list[Callable] = []
         self.end_callbacks: list[Callable] = []
         self.receipt_callbacks: list[Callable] = []
         self.gen = 0
@@ -75,6 +77,10 @@ class CycleScheduler:
         self.state_on_time = None           # None: 0 % or 100 % cycle (no switch edge)
 
     # -- registration ----------------------------------------------------------------------------------------------
+    def register_cycle_start_callback(self, cb: Callable) -> None:
+        """``cb(on_time_sec=..., off_time_sec=..., on_percent=..., hvac_mode=...)`` returns a coroutine."""
+        self.start_callbacks.append(cb)
+
     def register_cycle_end_callback(self, cb: Callable) -> None:
         """``cb(e_eff=..., elapsed_ratio=..., cycle_duration_min=...)`` returns a coroutine."""
         self.end_callbacks.append(cb)
@@ -118,6 +124,11 @@ class CycleScheduler:
         for cb in list(self.receipt_callbacks):
             run_coroutine(cb(receipt))
 
+    def _fire_start(self, mode, on, off, realized: float) -> None:
+        """VT ``_fire_cycle_start_callbacks``: the realised on share, so that learners see the applied power."""
+        for cb in self.start_callbacks:
+            run_coroutine(cb(on_time_sec=on, off_time_sec=off, on_percent=realized, hvac_mode=mode))
+
     def _fire_end(self, e_eff: float, ratio: float) -> None:
         for cb in self.end_callbacks:
             run_coroutine(cb(e_eff=e_eff, elapsed_ratio=ratio, cycle_duration_min=self.cycle_sec / 60.0))
@@ -147,6 +158,7 @@ class CycleScheduler:
         self._set_pending(req, request)
         self.active = req
         self.cycle_start_mono = self.sim.clock.monotonic()
+        self._fire_start(mode, on, off, realized)
         self._fire_receipt(mode, on, off, realized, request, is_repeat=_from_cycle_end)
         self._start_switch(mode, on, realized)
 

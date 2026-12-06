@@ -176,9 +176,23 @@ def diff_run(old_summary: Path, new_dir: Path) -> DiffResult:
 RUN_DIFF_IGNORED = ("cpu_s", "wall_s", "freeze_id", "arm_snapshot", "imports")
 
 
-def diff_runs(a_dir: Path, b_dir: Path, ignored: tuple[str, ...] = RUN_DIFF_IGNORED) -> DiffResult:
+def _pop_path(record: dict, path: str) -> None:
+    """Remove the value at a dotted record path (``spec.algorithm_options``), if present."""
+    *parents, last = path.split(".")
+    node = record
+    for part in parents:
+        node = node.get(part) if isinstance(node, dict) else None
+        if node is None:
+            return
+    if isinstance(node, dict):
+        node.pop(last, None)
+
+
+def diff_runs(a_dir: Path, b_dir: Path, ignored: tuple[str, ...] = RUN_DIFF_IGNORED,
+              also_ignored: tuple[str, ...] = ()) -> DiffResult:
     """Bitwise comparison of two runs of this tool: every array of ``trace.npz`` and every record value but the
-    timings and the provenance fields (``ignored``)."""
+    timings and the provenance fields (``ignored``) and the dotted record paths of ``also_ignored`` (for two arms that
+    must run alike: ``run``, ``arm``, ``spec.arm``, ``spec.algorithm_options``)."""
     res = DiffResult()
     with np.load(a_dir / "trace.npz") as za, np.load(b_dir / "trace.npz") as zb:
         names = sorted(set(za.files) | set(zb.files))
@@ -199,12 +213,13 @@ def diff_runs(a_dir: Path, b_dir: Path, ignored: tuple[str, ...] = RUN_DIFF_IGNO
             res.ok(f"arrays: identical ({len(names)} arrays)")
     ra = json.loads((a_dir / "record.json").read_text(encoding="utf-8"))
     rb = json.loads((b_dir / "record.json").read_text(encoding="utf-8"))
-    for key in ignored:
-        ra.pop(key, None)
-        rb.pop(key, None)
+    for key in (*ignored, *also_ignored):
+        _pop_path(ra, key)
+        _pop_path(rb, key)
     d = _first_json_difference(ra, rb, "record")
     if d:
         res.fail(f"record: {d}")
     else:
-        res.ok("record: identical (timings and provenance ignored)")
+        extra = f"; also ignored: {', '.join(also_ignored)}" if also_ignored else ""
+        res.ok(f"record: identical (timings and provenance ignored{extra})")
     return res

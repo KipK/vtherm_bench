@@ -19,7 +19,7 @@ from .recorder import Recorder
 from .sensor import IndoorSensor, OutdoorReading
 from .spec import RunSpec
 from .thermal_plant import ThermalPlant
-from .timed_events import QUEUE_MARK, SETPOINT, schedule_program_events
+from .timed_events import QUEUE_MARK, SERVICE, SETPOINT, schedule_program_events
 from .vt_replica.cycle_scheduler import CycleScheduler
 from .vt_replica.thermostat import VtThermostat
 
@@ -135,6 +135,8 @@ class Simulation:
                 scheduler.on_cycle_end(data)
             elif kind == SETPOINT:
                 thermostat.set_target(data)
+            elif kind == SERVICE:
+                handler.call_service(*data)
             elif kind == QUEUE_MARK:
                 pass
             else:  # pragma: no cover

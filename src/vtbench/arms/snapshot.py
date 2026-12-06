@@ -4,9 +4,10 @@ A snapshot is the tree of a repository at a commit, with an optional patch appli
 files extracted on top. It is built once into the cache, under a directory named after its content key, and never
 changed afterwards: two benches asking for the same commit, patch and archive share it.
 
-Building: ``git archive`` of the commit, ``git apply`` of the patch, extraction of the archive, compilation of the
-Python files, then an atomic rename into place. The manifest written beside the files records the key material and a
-digest of every file, so that a freeze can prove the tree has not changed.
+Building: ``git archive`` of the commit (tracked symbolic links that point outside the tree are left out and listed in
+the manifest), ``git apply`` of the patch, extraction of the archive, compilation of the Python files, then an atomic
+rename into place. The manifest written beside the files records the key material and a digest of every file, so that
+a freeze can prove the tree has not changed.
 """
 
 from __future__ import annotations
@@ -94,12 +95,28 @@ def snapshot_dir_name(source: str, commit: str, key: str) -> str:
     return f"{source}-{commit[:10]}-{key[:12]}"
 
 
-def _extract_commit(repository: Path, commit: str, dest: Path) -> None:
+def _extract_commit(repository: Path, commit: str, dest: Path) -> list[str]:
+    """Extract the tree of ``commit`` into ``dest``; return the symbolic links that were left out.
+
+    A tracked symbolic link that points outside the tree (an absolute path, or ``..`` beyond the root) is not
+    extracted: it would make the snapshot depend on the machine, and code imported through it would escape the
+    isolation check. Every other member goes through the ``data`` extraction filter of ``tarfile``.
+    """
     result = _git(repository, "archive", "--format=tar", commit)
     if result.returncode != 0:
         raise SnapshotError(f"git archive {commit} failed: {result.stderr.decode().strip()}")
+    skipped: list[str] = []
+
+    def keep_inside(member: tarfile.TarInfo, path: str):
+        try:
+            return tarfile.data_filter(member, path)
+        except (tarfile.AbsoluteLinkError, tarfile.LinkOutsideDestinationError):
+            skipped.append(member.name)
+            return None
+
     with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as archive:
-        archive.extractall(dest, filter="data")
+        archive.extractall(dest, filter=keep_inside)
+    return sorted(skipped)
 
 
 def _apply_patch(patch: Path, dest: Path) -> None:
@@ -155,7 +172,7 @@ def ensure_snapshot(request: SnapshotRequest, cache_dir: Path) -> tuple[Snapshot
     try:
         tree = work / "tree"
         tree.mkdir()
-        _extract_commit(request.repository, commit, tree)
+        skipped_links = _extract_commit(request.repository, commit, tree)
         if request.patch:
             _apply_patch(request.patch, tree)
         if request.untracked:
@@ -167,6 +184,7 @@ def ensure_snapshot(request: SnapshotRequest, cache_dir: Path) -> tuple[Snapshot
             "ref": request.ref,
             "tree_sha256": digest,
             "file_count": count,
+            "skipped_links": skipped_links,
             "built_at": _dt.datetime.now(_dt.UTC).isoformat(timespec="seconds"),
         }
         compileall.compile_dir(str(tree), quiet=1, workers=1)

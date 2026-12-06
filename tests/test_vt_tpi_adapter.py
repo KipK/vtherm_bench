@@ -1,0 +1,123 @@
+"""VT TPI adapter on a real Versatile Thermostat snapshot: build and three simulated hours with an auto-TPI session.
+
+Runs in its own process (one arm per process, as the runner does). Skipped when the arm cache holds no VT snapshot
+with the TPI handler (``vtbench snapshot`` of a ``vt_tpi`` bench builds them).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ARMS = Path(os.environ.get("VTBENCH_CACHE", Path.home() / ".cache" / "vtbench")) / "arms"
+
+BENCH = """\
+name: tpi_demo
+question: q
+algorithm: vt_tpi
+source: versatile_thermostat
+reference_arm: arm
+arms:
+  arm: {ref: main}
+algorithm_options:
+  config: {tpi_coef_int: 0.6, tpi_coef_ext: 0.0763, auto_tpi_mode: true, heater_heating_time: 5}
+cells:
+  slow_room:
+    plant: two_node_slow_heavy_walls
+    emitter: delay_70s_lag_520s
+    sensor: precise_0p01_noise_0p02_heartbeat_10min
+    actuator: switch_cycle_10min
+    outdoor: {constant_c: 5.0}
+    setpoint: {daily: [{at: "06:00", c: 20.0}, {at: "08:00", c: 19.0}]}
+    events: [{at_h: 0, service: start_auto_tpi_learning}]
+"""
+
+SCRIPT = """\
+import json, sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from pathlib import Path
+from homeassistant.helpers import storage
+original_store = storage.Store
+from vtbench.algorithms import get_adapter
+from vtbench.description import load_description
+from vtbench.description.cells import run_spec
+from vtbench.simulation.run import Simulation
+description = load_description(Path(sys.argv[3]))
+spec = run_spec(description, "arm", "slow_room", 2701, 3.0)
+sim = Simulation(spec, get_adapter("vt_tpi"))
+record = sim.run()
+import custom_components.versatile_thermostat.prop_handler_tpi as handler_module
+errors = {}
+for name, config in (("unknown", {"tpi_coef_int": 0.6, "tpi_coef_ext": 0.01, "no_such_key": 1}),
+                     ("owned", {"tpi_coef_int": 0.6, "tpi_coef_ext": 0.01, "cycle_min": 5}),
+                     ("missing", {"tpi_coef_int": 0.6})):
+    import dataclasses
+    bad = dataclasses.replace(spec, algorithm_options={"config": config})
+    try:
+        Simulation(bad, get_adapter("vt_tpi")).run()
+    except ValueError as err:
+        errors[name] = str(err)
+handler = sim.handler
+print(json.dumps({
+    "handler_class": f"{type(handler.handler).__module__}.{type(handler.handler).__name__}",
+    "handler_file": handler_module.__file__,
+    "algo_class": type(handler.algo).__name__,
+    "manager_class": type(handler.manager).__name__,
+    "n_calc": record["n_calc"], "calc_rows": len(sim.recorder.calc_rows),
+    "start_callbacks": len(sim.scheduler.start_callbacks), "end_callbacks": len(sim.scheduler.end_callbacks),
+    "algorithm": record["algorithm"], "probes": record["probes"],
+    "store_restored": storage.Store is original_store,
+    "errors": errors,
+}, default=str))
+"""
+
+
+def _snapshots() -> list[Path]:
+    return sorted(p for p in ARMS.glob("versatile_thermostat-*")
+                  if (p / "custom_components" / "versatile_thermostat" / "prop_handler_tpi.py").is_file())
+
+
+def _api_root() -> Path | None:
+    roots = sorted(ARMS.glob("vtherm_api-*/src"))
+    return roots[0] if roots else None
+
+
+@pytest.mark.skipif(not _snapshots() or _api_root() is None, reason="no VT or vtherm_api snapshot in the cache")
+@pytest.mark.parametrize("arm", _snapshots()[-1:], ids=lambda p: p.name)
+def test_tpi_handler_and_auto_tpi_run_as_vt_drives_them(arm, tmp_path):
+    (tmp_path / "bench.yaml").write_text(BENCH)
+    env = {**os.environ, "OMP_NUM_THREADS": "1"}
+    out = subprocess.run([sys.executable, "-c", SCRIPT, str(arm), str(_api_root()), str(tmp_path)],
+                         capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr[-3000:]
+    result = json.loads(out.stdout.strip().splitlines()[-1])
+    # VT's own handler, algorithm and learning manager, imported from the arm snapshot
+    assert result["handler_class"] == "custom_components.versatile_thermostat.prop_handler_tpi.TPIHandler"
+    assert result["handler_file"].startswith(str(arm))
+    assert (result["algo_class"], result["manager_class"]) == ("TpiAlgorithm", "AutoTpiManager")
+    # the learning registered its cycle callbacks (plus the read-only probe at the cycle end)
+    assert result["start_callbacks"] == 1 and result["end_callbacks"] == 2
+    assert result["n_calc"] == result["calc_rows"] > 100
+    algo, probes = result["algorithm"], result["probes"]
+    assert probes["service_calls"] == [[0.0, "start_auto_tpi_learning", {"reinitialise": True}]]
+    assert algo["session"]["start_h"] is not None and algo["final"]["learning_active"]
+    assert len(probes["cycle_ends"]) >= 15
+    # the Kext of six times the plant's value is learned down within three hours
+    assert algo["final"]["kext_samples"] >= 1 and algo["final"]["kext"] < 0.0763
+    assert algo["reference"]["closed_loop_time_min"] == 30.0
+    assert abs(algo["reference"]["kext"] - 19.0727 / 1500.0) < 1e-5
+    # session start: the configuration entry stops using the central TPI configuration
+    assert algo["config_entry_writes"][0][3]["use_tpi_central_config"] is False
+    runtime = algo["runtime"]
+    assert runtime["task_errors"] == [] and runtime["counters"]["store_writes"] > 10
+    assert runtime["storage_keys"] == ["versatile_thermostat.auto_tpi.vtbench"]
+    assert result["store_restored"]
+    errors = result["errors"]
+    assert "unknown VT configuration keys ['no_such_key']" in errors["unknown"]
+    assert "['cycle_min'] are set by the cell's actuator" in errors["owned"]
+    assert "['tpi_coef_ext'] are required" in errors["missing"]

@@ -25,14 +25,28 @@ def _print(message: str) -> None:
 
 
 def cmd_validate(args) -> int:
+    """Description, options of every arm x cell, timed events, catalog names, metrics and rules; a lot also needs
+    ``duration_h``, cells and seeds. Git refs are checked by ``snapshot``."""
     from .algorithms import get_adapter
+    from .description.cells import run_spec
     from .evaluation import parse_evaluation
 
     description = load_description(args.bench)
+    adapter = get_adapter(description.algorithm)
+    missing = [k for k, v in (("duration_h", description.duration_h), ("cells", description.cells),
+                              ("seeds", description.seeds)) if not v]
+    if missing:
+        raise DescriptionError(f"a lot needs {', '.join(missing)}: not given")
     try:
-        get_adapter(description.algorithm).options(description.algorithm_options, description.handler)
+        adapter.options(description.algorithm_options, description.handler)
+        for arm in description.arms:
+            for cell in description.cells.values():
+                spec = run_spec(description, arm, cell.name, description.seeds[0])   # catalog names, options merge
+                adapter.options(spec.algorithm_options, spec.handler)
+                for _t, service, data in spec.events:
+                    adapter.check_event(service, data)
     except ValueError as err:
-        raise DescriptionError(str(err)) from err
+        raise DescriptionError(f"{err}") from err
     spec = parse_evaluation(description)
     _print(f"{description.name}: valid ({len(description.arms)} arms, reference {description.reference_arm}, "
            f"algorithm {description.algorithm}, handler {description.handler}; {len(description.run_keys())} runs "
@@ -211,7 +225,11 @@ def cmd_clean(args) -> int:
         _print(f"nothing to clean ({root} does not exist)")
         return 0
     freeze = read_freeze(description)
-    keep = None if args.all or freeze is None else freeze["freeze_id"]
+    if freeze is None and not args.all:
+        _print(f"no freeze recorded for {description.name}: nothing is current, nothing removed "
+               f"(--all removes every run of the bench)")
+        return 1
+    keep = None if args.all else freeze["freeze_id"]
     for child in sorted(root.iterdir()):
         if child.name == keep:
             continue
@@ -236,7 +254,7 @@ def cmd_diff_traces(args) -> int:
 def cmd_diff_runs(args) -> int:
     from .trace_diff import diff_runs
 
-    result = diff_runs(args.first, args.second)
+    result = diff_runs(args.first, args.second, also_ignored=tuple(args.ignore or ()))
     for line in result.lines:
         _print(line)
     _print("IDENTICAL" if result.identical else "DIFFERENT")
@@ -284,6 +302,8 @@ def build_parser() -> argparse.ArgumentParser:
     diff_runs = commands.add_parser("diff-runs", help="compare two runs of this tool, bit for bit")
     diff_runs.add_argument("first", type=Path, help="folder of a run (trace.npz, record.json)")
     diff_runs.add_argument("second", type=Path, help="folder of the other run")
+    diff_runs.add_argument("--ignore", action="append", metavar="PATH",
+                           help="dotted record path left out of the comparison (repeatable), e.g. spec.arm")
     diff_runs.set_defaults(func=cmd_diff_runs)
     return parser
 

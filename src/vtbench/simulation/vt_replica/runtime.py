@@ -70,7 +70,7 @@ class CycleSchedulerApi:
         self._s.min_deactivation_delay = value
 
     def register_cycle_start_callback(self, callback: Callable[..., Any]) -> None:
-        raise NotImplementedError("the scheduler replica reports applied-command receipts, not cycle starts")
+        self._s.register_cycle_start_callback(callback)
 
     def register_cycle_end_callback(self, callback: Callable[..., Any]) -> None:
         self._s.register_cycle_end_callback(callback)

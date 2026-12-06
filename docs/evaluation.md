@@ -27,8 +27,9 @@ Library (`src/vtbench/metrics/library.py`):
 | `model_accuracy` | time-averaged \|rel\| and signed rel of a published parameter against the plant truth, its noise (std), final rel, number of published changes |
 | `drift_time` | hours after a plant change until the published parameter stays within 10 % of the new truth, first entry, mean \|rel\| after |
 | `learning_timings` | hours to the first published learned value, to the end of the learning stage, to the first published response model (channel given by the bench); censored versions (never = run duration) |
-| `settled_regulation` | settled windows after setpoint changes: \|mean error\|, mean error, RMS, peak to peak, shell share, swing, slow crossings, command spread, Ki x integral drift (median over the windows), window count |
-| `comfort_grid_b` | in a time window: mean overshoot of the setpoint rises, steady error, median lateness, cut undershoot after guard cuts |
+| `settled_regulation` | settled windows after setpoint changes: \|mean error\|, mean error, RMS, peak to peak, shell share, swing, slow crossings, command spread, Ki x integral drift (median over the windows), window count. Params for algorithms without these notions: `deadband` (record path or a number), `stage_end` (record path, or null: windows from `from_h`), `integral_terms: false` (Ki x integral values None) |
+| `comfort_grid_b` | in a time window: mean overshoot of the setpoint rises, steady error, median lateness, cut undershoot after guard cuts (`cut_state: null`: no cut values) |
+| `coefficient_tracking` | an applied or learned coefficient (`channel`, e.g. `calc.kext`) against a reference value of the record (`reference`, e.g. `record.algorithm.reference.kext`): hours until it stays within `band` (default 20 %) of the reference (`settle_h`, None if outside at the end; `settle_censored_h` = run length then), min, max and final ratio, time-averaged \|ratio - 1\| (`abs_rel_mean`) |
 | `b_episode_counters` | passive (b) episodes of an estimator that logs them: windows seen and dropped, shares |
 | `pulse_comfort` | measurement pulses: count, depth above and below the setpoint, minutes above setpoint + 0.3 C (probe `pulses`, recorded by the benches that need it) |
 | `calibration_outcome` | calibration request: duration, outcome, pulses, what was applied (probe `calibration`, idem) |

@@ -116,23 +116,31 @@ SETTLED_VALUES = ("abs_mean_err", "mean_err", "rms", "p2p", "shell_share", "swin
 
 
 def _settled_requires(p: dict) -> list[str]:
-    return ["grid.t", "grid.air", "grid.setpoint", "record.setpoint_changes", p.get("deadband", "record.algorithm.deadband_c"),
-            p.get("stage_end", "record.algorithm.first_stable_h"), "calc.t", "calc.on_percent", "calc.ki",
-            "calc.integral"]
+    deadband = p.get("deadband", "record.algorithm.deadband_c")
+    stage_end = p.get("stage_end", "record.algorithm.first_stable_h")
+    req = ["grid.t", "grid.air", "grid.setpoint", "record.setpoint_changes", "calc.t", "calc.on_percent"]
+    req += [deadband] if isinstance(deadband, str) else []
+    req += [stage_end] if stage_end is not None else []
+    req += ["calc.ki", "calc.integral"] if p.get("integral_terms", True) else []
+    return req
 
 
 def settled_windows(run: RunData, *, from_h: float = 72.0, lag_min: int = 6, min_window_min: float = 60.0,
                     swing_window_min: int = 30, crossing_hysteresis_c: float = 0.01,
-                    deadband: str = "record.algorithm.deadband_c",
-                    stage_end: str = "record.algorithm.first_stable_h") -> list[dict]:
+                    deadband: str | float = "record.algorithm.deadband_c",
+                    stage_end: str | None = "record.algorithm.first_stable_h",
+                    integral_terms: bool = True) -> list[dict]:
     """The settled windows of a run and their values (see ``settled_regulation``)."""
     t = run.channel("grid.t")
     check_minute_grid(t)
     air, sp = run.demand_signed("grid.air"), run.demand_signed("grid.setpoint")
     n = len(t)
-    deadband_c = float(run.channel(deadband))
-    end = run.channel(stage_end)
-    start_s = max(float(from_h), float(end) if end is not None else 1e9) * HOUR_S
+    deadband_c = float(run.channel(deadband)) if isinstance(deadband, str) else float(deadband)
+    if stage_end is None:
+        start_s = float(from_h) * HOUR_S
+    else:
+        end = run.channel(stage_end)
+        start_s = max(float(from_h), float(end) if end is not None else 1e9) * HOUR_S
     changes = [float(x[0]) for x in run.channel("record.setpoint_changes")]
     ends = changes[1:] + [float(t[-1]) + MINUTE_S]
     gt, on, kii_all = run.channel("calc.t"), run.channel("calc.on_percent"), None
@@ -158,11 +166,13 @@ def settled_windows(run: RunData, *, from_h: float = 72.0, lag_min: int = 6, min
         w["crossings_per_h"] = float(crossings(smooth, crossing_hysteresis_c) / (len(smooth) / 60.0))
         gm = (gt >= ta) & (gt < tb)
         if gm.any():
-            if kii_all is None:
-                kii_all = run.channel("calc.ki") * run.channel("calc.integral")
-            kii = kii_all[gm]
             w.update(cmd_std=float(np.std(on[gm])), mean_cmd=float(np.mean(on[gm])),
-                     ki_integral_range=float(np.max(kii) - np.min(kii)), ki_integral_net=float(kii[-1] - kii[0]))
+                     ki_integral_range=None, ki_integral_net=None)
+            if integral_terms:
+                if kii_all is None:
+                    kii_all = run.channel("calc.ki") * run.channel("calc.integral")
+                kii = kii_all[gm]
+                w.update(ki_integral_range=float(np.max(kii) - np.min(kii)), ki_integral_net=float(kii[-1] - kii[0]))
         else:
             w.update(cmd_std=None, mean_cmd=None, ki_integral_range=None, ki_integral_net=None)
         out.append(w)
@@ -178,13 +188,54 @@ def settled_regulation(run: RunData, **params: Any) -> dict:
     peak, share of minutes at or beyond the deadband, swing (standard deviation of the error averaged over a centred
     ``swing_window_min`` window), slow crossings per hour of that averaged error (hysteresis
     ``crossing_hysteresis_c``); on the calculations: standard deviation and mean of the command, range and net change of
-    Ki x integral. Run value = median over the windows; ``n_windows``."""
+    Ki x integral. Run value = median over the windows; ``n_windows``.
+
+    ``deadband``: a record path or a number (C); ``stage_end``: a record path, or null for an algorithm without a
+    learning stage (the windows start at ``from_h``); ``integral_terms: false`` for an algorithm without an integral
+    (no ``calc.ki``/``calc.integral``; the Ki x integral values are None)."""
     windows = settled_windows(run, **params)
     out: dict[str, Any] = {"n_windows": len(windows)}
     for key in SETTLED_VALUES:
         xs = [w[key] for w in windows if w.get(key) is not None]
         out[key] = float(np.median(xs)) if xs else None
     return out
+
+
+# -- coefficient tracking ----------------------------------------------------------------------------------------------
+def _tracking_requires(p: dict) -> list[str]:
+    return ["calc.t", p.get("channel", "calc.kext"), p.get("reference", "record.algorithm.reference.kext")]
+
+
+@metric("coefficient_tracking", requires=_tracking_requires)
+def coefficient_tracking(run: RunData, *, channel: str = "calc.kext",
+                         reference: str = "record.algorithm.reference.kext", band: float = 0.20, from_h: float = 0.0,
+                         to_h: float | None = None, step_s: float = 60.0) -> dict:
+    """A coefficient used by the algorithm (calculation ``channel``) against a reference value of the run (record
+    path ``reference``), on a grid from ``from_h`` to ``to_h`` (zero-order hold): ratio = value / reference.
+    ``settle_h``: hours from ``from_h`` to the start of the last stretch within 1 +- ``band`` that lasts to the end
+    of the window (0 when the ratio never leaves the band; None when it is outside at the end), ``settle_censored_h``
+    (the window length instead of None); ``min_ratio``, ``max_ratio``, ``final_ratio``; ``abs_rel_mean`` (time-averaged
+    |ratio - 1|)."""
+    t = run.channel("calc.t")
+    values = run.channel(channel)
+    ref = run.channel(reference)
+    if ref is None or not float(ref):
+        raise ValueError(f"run {run.run_id}: reference {reference} is {ref!r}")
+    grid = np.arange(float(from_h) * HOUR_S, _end_h(run, to_h) * HOUR_S, float(step_s))
+    ratio = hold_on_grid(t, values, grid) / float(ref)
+    inside = np.abs(ratio - 1.0) <= float(band)
+    window_h = (float(len(grid)) * float(step_s)) / HOUR_S
+    if not inside[-1]:
+        settle_h = None
+    else:
+        outside = np.flatnonzero(~inside)
+        settle_h = 0.0 if not len(outside) else float(grid[outside[-1] + 1] / HOUR_S - float(from_h))
+    return {
+        "settle_h": settle_h,
+        "settle_censored_h": window_h if settle_h is None else settle_h,
+        "min_ratio": float(np.min(ratio)), "max_ratio": float(np.max(ratio)), "final_ratio": float(ratio[-1]),
+        "abs_rel_mean": float(np.mean(np.abs(ratio - 1.0))),
+    }
 
 
 # -- comfort grid B ----------------------------------------------------------------------------------------------------
@@ -212,20 +263,22 @@ def rises(t: np.ndarray, air: np.ndarray, sp: np.ndarray, *, burn_in_h: float, r
 
 
 def _comfort_requires(p: dict) -> list[str]:
-    return ["grid.t", "grid.air", "grid.setpoint", "calc.t", f"state.{p.get('cut_state', 'guard_cut')}"]
+    cut_state = p.get("cut_state", "guard_cut")
+    return ["grid.t", "grid.air", "grid.setpoint", "calc.t"] + ([f"state.{cut_state}"] if cut_state else [])
 
 
 @metric("comfort_grid_b", requires=_comfort_requires)
 def comfort_grid_b(run: RunData, *, from_h: float, to_h: float | None = None, burn_in_h: float = 48.0,
                    rise_min_c: float = 0.95, arrive_c: float = 0.30, overshoot_window_min: int = 360,
-                   steady_after_min: int = 240, late_arrive_c: float = 0.10, cut_state: str = "guard_cut",
+                   steady_after_min: int = 240, late_arrive_c: float = 0.10, cut_state: str | None = "guard_cut",
                    cut_after_min: int = 180) -> dict:
     """Comfort in the window ``from_h`` - ``to_h`` (rises and cut releases counted by their start time):
     ``overshoot``: mean overshoot of the reached rises (see ``rises``); ``steady_error``: |mean(air - setpoint)| over
     the steady minutes (after the burn-in, outside rises, ``steady_after_min`` after a change); ``lateness_min``:
     median of the minutes from each rise to the air within ``late_arrive_c`` of the setpoint (the step length when
     never); ``cut_undershoot``: lowest air - setpoint over ``cut_after_min`` after the end of each period of the
-    calculation state ``cut_state`` (None without one); ``n_cuts``, ``n_rises``."""
+    calculation state ``cut_state`` (None without one; ``cut_state: null`` for an algorithm without cuts); ``n_cuts``,
+    ``n_rises``."""
     t = run.channel("grid.t")
     check_minute_grid(t)
     air, sp = run.demand_signed("grid.air"), run.demand_signed("grid.setpoint")
@@ -243,7 +296,8 @@ def comfort_grid_b(run: RunData, *, from_h: float, to_h: float | None = None, bu
         i, j_end = x["i"], x["j_end"]
         k = next((k for k in range(i, j_end) if air[k] >= sp[k] - late_arrive_c), None)
         x["lateness_min"] = float((k if k is not None else j_end) - i)
-    cut, gt = run.channel(f"state.{cut_state}"), run.channel("calc.t")
+    cut = run.channel(f"state.{cut_state}") if cut_state else np.zeros(0, bool)
+    gt = run.channel("calc.t")
     releases = []
     for k in range(1, len(cut)):
         if cut[k - 1] and not cut[k]:

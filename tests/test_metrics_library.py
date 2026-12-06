@@ -149,3 +149,53 @@ def test_missing_channels_are_errors():
     with pytest.raises(MissingChannel):
         run.channel("calc.not_recorded")
     assert run.channel("state.guard_cut").dtype == bool
+
+
+def _without_integral(run: RunData) -> RunData:
+    """The same run as an algorithm without integral, deadband or learning stage records it (no ki, integral)."""
+    keep = [i for i, name in enumerate(CALC_FIELDS) if name not in ("ki", "integral")]
+    arrays = {**run.arrays, "calc": run.arrays["calc"][:, keep],
+              "calc_fields": np.asarray([CALC_FIELDS[i] for i in keep])}
+    record = {**run.record, "algorithm": {}}
+    return RunData(record, arrays)
+
+
+def test_settled_regulation_without_integral_deadband_or_stage():
+    t, sp, air, changes = _day_program(72.0)
+    run = _without_integral(make_run(hours=72.0, air=air, setpoint=sp, record_extra={"setpoint_changes": changes}))
+    with pytest.raises(MissingChannel):
+        call("settled_regulation", run, from_h=12.0)
+    out = call("settled_regulation", run, from_h=12.0, deadband=0.05, stage_end=None, integral_terms=False)
+    assert out["n_windows"] == 5 and out["rms"] == pytest.approx(0.02, abs=1e-6)
+    assert out["ki_integral_range"] is None and out["cmd_std"] is not None
+
+
+def test_comfort_grid_b_without_cut_state():
+    hours = 95.0
+    t, sp, _air, _ = _day_program(hours)
+    run = _without_integral(make_run(hours=hours, air=sp.copy(), setpoint=sp))
+    out = call("comfort_grid_b", run, from_h=72.0, to_h=None, cut_state=None)
+    assert out["n_rises"] == 1 and out["n_cuts"] == 0 and out["cut_undershoot"] is None
+
+
+def test_coefficient_tracking():
+    t = np.array([0.0, 2 * H, 5 * H, 7 * H, 9 * H])
+    kext = np.array([0.06, 0.016, 0.009, 0.0125, 0.011])   # x6, x1.6, x0.9, x1.25, x1.1 of 0.01
+    run = make_run(hours=10.0, calc={"t": t}, record_extra={"algorithm": {"reference": {"kext": 0.01}}})
+    run.arrays["calc"] = np.column_stack([run.arrays["calc"], kext[np.searchsorted(t, run.arrays["calc"][:, 0],
+                                                                                    side="right") - 1]])
+    run.arrays["calc_fields"] = np.asarray(CALC_FIELDS + ("kext",))
+    run = RunData(run.record, run.arrays)
+    out = call("coefficient_tracking", run, channel="calc.kext", reference="record.algorithm.reference.kext")
+    assert out["settle_h"] == pytest.approx(9.0) and out["settle_censored_h"] == pytest.approx(9.0)   # 1.25 at 7 h
+    assert out["max_ratio"] == pytest.approx(6.0) and out["min_ratio"] == pytest.approx(0.9)
+    assert out["final_ratio"] == pytest.approx(1.1)
+    wide = call("coefficient_tracking", run, channel="calc.kext", reference="record.algorithm.reference.kext",
+                band=0.7, from_h=2.0)
+    assert wide["settle_h"] == 0.0
+    early = call("coefficient_tracking", run, channel="calc.kext", reference="record.algorithm.reference.kext",
+                 to_h=6.0)
+    assert early["settle_h"] == pytest.approx(5.0) and early["final_ratio"] == pytest.approx(0.9)
+    late = call("coefficient_tracking", run, channel="calc.kext", reference="record.algorithm.reference.kext",
+                to_h=8.0, band=0.1)
+    assert late["settle_h"] is None and late["settle_censored_h"] == pytest.approx(8.0)
