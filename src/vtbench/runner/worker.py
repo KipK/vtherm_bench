@@ -79,7 +79,9 @@ def main() -> int:
             metrics_s = None
             if evaluation.metrics:
                 m0 = time.perf_counter()
-                run = RunData(record, arrays, calc_states=adapter.calc_states, path=out)
+                # the record as written (JSON), so that these values equal a later recomputation from the files
+                written = json.loads(json.dumps(record, default=str))
+                run = RunData(written, arrays, calc_states=adapter.calc_states, path=out)
                 write_run_metrics(out, init.get("evaluation_id"), compute_run_metrics(run, evaluation))
                 metrics_s = round(time.perf_counter() - m0, 2)
             send({"event": "done", "run": run_id, "n_calc": record["n_calc"], "wall_s": record["wall_s"],
