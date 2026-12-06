@@ -3,3 +3,15 @@ delay_70s_lag_520s:
   delay_s: 70.0
   lags_s: [520.0]
   note: response first moment 590 s
+delay_170s_lag_340s:
+  delay_s: 170.0
+  lags_s: [340.0]
+  note: response first moment 510 s
+delay_300s_lag_1500s:
+  delay_s: 300.0
+  lags_s: [1500.0]
+  note: slow emitter, response first moment 1800 s
+delay_132s_lag_132s:
+  delay_s: 132.0
+  lags_s: [132.0]
+  note: fast emitter, response first moment 264 s

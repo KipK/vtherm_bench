@@ -104,11 +104,12 @@ class CycleScheduler:
         self.pending = req
         self.request = request
 
-    def _fire_receipt(self, mode, on, off, applied, request: CommandRequest, is_repeat: bool) -> None:
+    def _fire_receipt(self, mode, on, off, applied, request: CommandRequest, is_repeat: bool = False,
+                      kind: str = "CYCLE_START") -> None:
         if not self.receipt_callbacks:
             return
         receipt = self._receipt_cls(
-            kind=self._receipt_kind.CYCLE_START,
+            kind=getattr(self._receipt_kind, kind),
             request_id=request.request_id,
             hvac_mode=str(mode),
             requested_on_percent=request.requested_on_percent,
@@ -202,11 +203,14 @@ class CycleScheduler:
             self.sim.recorder.cycle_close(t, e_eff, ratio >= 1.0)
         elif was_running:
             self.sim.recorder.cycle_close(t, None, False)
-        self.state_on_time = None
+        self._reset_cycle_state()
         self._set_pending(_IDLE, CommandRequest())
         self.active = _IDLE
         self.start_time = None
         self.cycle_start_mono = None
+
+    def _reset_cycle_state(self) -> None:
+        self.state_on_time = None
 
     # -- events ----------------------------------------------------------------------------------------------------
     def on_switch_edge(self, gen: int) -> None:
@@ -219,3 +223,130 @@ class CycleScheduler:
             return
         mode, _on, _off, pct = self.pending
         self.start_cycle(mode, pct, force=True, _from_cycle_end=True)
+
+
+class ValveCycleScheduler(CycleScheduler):
+    """VT cycle scheduler, valve path (``cycle_scheduler.py`` at 5898669: ``start_cycle`` valve branch,
+    ``apply_valve_update``, ``_update_running_valve_cycle``, ``_start_cycle_valve``, the valve trace and its realised
+    power).
+
+    Each command is resolved by the thermostat's valve command filter (``ValveCommand.apply_valve_command_percent``:
+    the opening VT retains, as a ratio); the retained opening is applied to the valve at once, also inside a running
+    master cycle, whose window is kept for the cycle callbacks. Cycle seconds are diagnostic only: the minimal on/off
+    delays never alter a valve command. The realised power of a cycle is the time-weighted retained opening over the
+    cycle (valve trace).
+    """
+
+    is_valve_mode = True
+
+    def __init__(self, sim: "Simulation", cycle_min: float, hvac_off: Any, valve, min_on: int = 0,
+                 min_off: int = 0) -> None:
+        super().__init__(sim, cycle_min, hvac_off, min_on, min_off)
+        self.valve = valve                  # ``ValveCommand`` of the thermostat (resolver and valve)
+        self.trace: list[tuple[float, float]] = []   # VT _valve_cycle_trace: (offset s, opening ratio)
+
+    def _resolve(self, on_percent: float, force: bool = False) -> tuple[float, bool]:
+        """VT ``_resolve_valve_on_percent`` with the over_valve resolver."""
+        requested = max(0.0, min(1.0, float(on_percent)))
+        retained = max(0.0, min(1.0, float(self.valve.apply_valve_command_percent(requested, force=force))))
+        return retained, abs(retained - round(requested * 100) / 100) > 1e-9
+
+    def start_cycle(self, mode, on_percent: float, force: bool = False, _from_cycle_end: bool = False,
+                    *, request_id: int | None = None) -> None:
+        base = self._request_for(on_percent, request_id, _from_cycle_end)
+        alterations = base.alterations
+        on_percent, retained = self._resolve(on_percent, force=force)
+        if retained:
+            alterations = alterations | {self._alteration.VALVE_RETAINED}
+        on, off, _forced = calculate_cycle_times(on_percent, self.cycle_min,
+                                                 self.min_activation_delay, self.min_deactivation_delay)
+        request = CommandRequest(base.request_id, base.requested_on_percent, alterations)
+        realized = on_percent
+        if self.running and not force:
+            self._update_running(mode, on, off, realized, request)
+            return
+        self.cancel()
+        self._set_pending((mode, on, off, realized), request)
+        self.active = (mode, on, off, realized)
+        self.cycle_start_mono = self.sim.clock.monotonic()
+        self._fire_start(mode, on, off, realized)
+        self._fire_receipt(mode, on, off, realized, request, is_repeat=_from_cycle_end)
+        self._start_valve()
+
+    def apply_valve_update(self, mode, on_percent: float) -> None:
+        """VT ``apply_valve_update``: a deferred recomputation of the thermostat, never tagged (no request id)."""
+        requested = max(0.0, min(1.0, float(on_percent)))
+        on_percent, retained = self._resolve(on_percent)
+        request = CommandRequest(None, requested,
+                                 frozenset({self._alteration.VALVE_RETAINED}) if retained else _NO_ALTERATION)
+        on, off, _forced = calculate_cycle_times(on_percent, self.cycle_min,
+                                                 self.min_activation_delay, self.min_deactivation_delay)
+        realized = on_percent
+        self._set_pending((mode, on, off, realized), request)
+        self.sim.counters["valve_deferred_update"] += 1
+        if self.running:
+            self._update_running(mode, on, off, realized, request)
+            return
+        self.active = (mode, on, off, realized)
+        self._apply_valve()
+        self._fire_receipt(mode, on, off, realized, request, kind="UPDATE")
+
+    def _update_running(self, mode, on, off, pct: float, request: CommandRequest) -> None:
+        """VT ``_update_running_valve_cycle``: the master-cycle window is kept."""
+        self._set_pending((mode, on, off, pct), request)
+        self.active = (mode, on, off, pct)
+        self._apply_valve()
+        self._append_trace(pct)
+        self._fire_receipt(mode, on, off, pct, request, kind="UPDATE")
+
+    def _apply_valve(self) -> None:
+        """VT ``_apply_valve_command``: the valve takes the thermostat's retained opening."""
+        self.valve.set_valve_open_percent()
+
+    def _start_valve(self) -> None:
+        sim = self.sim
+        t = sim.clock.t
+        self.start_time = t
+        self._apply_valve()
+        self.trace = [(0.0, max(0.0, min(1.0, self.pending[3])))]
+        self.running = True
+        sim.queue.push(t + self.cycle_sec, Priority.CYCLE_END, "cycle_end", self.gen)
+        sim.recorder.cycle_open(t)
+
+    def _append_trace(self, pct: float) -> None:
+        if self.start_time is None:
+            self.trace = [(0.0, max(0.0, min(1.0, pct)))]
+            return
+        applied = max(0.0, min(1.0, pct))
+        if self.trace:
+            last_offset, last_pct = self.trace[-1]
+            if abs(last_pct - applied) <= 1e-9:
+                return
+        else:
+            last_offset = 0.0
+        offset = min(max(0.0, self.sim.clock.t - self.start_time), self.cycle_sec)
+        offset = max(offset, last_offset)
+        self.trace.append((offset, applied))
+
+    def realized_e_eff(self, elapsed: float) -> float:
+        if elapsed <= 0:
+            return 0.0
+        if not self.trace:
+            return max(0.0, min(1.0, self.active[3]))
+        weighted = 0.0
+        for idx, (start, pct) in enumerate(self.trace):
+            if start >= elapsed:
+                break
+            end = elapsed
+            if idx + 1 < len(self.trace):
+                end = min(self.trace[idx + 1][0], elapsed)
+            if end > start:
+                weighted += (end - start) * pct
+        return max(0.0, min(1.0, weighted / elapsed))
+
+    def _reset_cycle_state(self) -> None:
+        super()._reset_cycle_state()
+        self.trace = []
+
+    def on_switch_edge(self, gen: int) -> None:  # pragma: no cover - a valve cycle has no switch edge
+        raise RuntimeError("a valve cycle has no switch edge")

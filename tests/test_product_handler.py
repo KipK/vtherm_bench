@@ -34,6 +34,13 @@ cells:
     actuator: switch_cycle_10min
     outdoor: {constant_c: 10.0}
     setpoint: {daily: [{at: "06:00", c: 20.0}, {at: "06:20", c: 19.0}]}
+  slow_room_valve:
+    plant: two_node_slow_heavy_walls
+    emitter: delay_70s_lag_520s
+    sensor: precise_0p01_noise_0p02_heartbeat_10min
+    actuator: valve_whole_percent_cycle_10min
+    outdoor: {constant_c: 10.0}
+    setpoint: {daily: [{at: "06:00", c: 20.0}, {at: "06:05", c: 22.0}]}
 """
 
 SCRIPT = """\
@@ -46,7 +53,7 @@ from vtbench.algorithms import get_adapter
 from vtbench.description import load_description
 from vtbench.description.cells import run_spec
 from vtbench.simulation.run import Simulation
-spec = run_spec(load_description(Path(sys.argv[3])), "arm", "slow_room", 2701, 0.5)
+spec = run_spec(load_description(Path(sys.argv[3])), "arm", sys.argv[4], 2701, 0.5)
 sim = Simulation(spec, get_adapter("smartpi"))
 record = sim.run()
 handler_cls = type(sim.handler.handler)
@@ -60,6 +67,10 @@ print(json.dumps({
     "runtime": record["algorithm"]["runtime"],
     "store_restored": storage.Store is original_store,
     "receipt_callbacks": len(sim.scheduler.receipt_callbacks),
+    "valve_mode": sim.scheduler.is_valve_mode,
+    "valve_percents": sorted({p for p in [sim.valve.underlying.percent_open]} if sim.valve else []),
+    "valve_frac": sim.plant.valve_frac,
+    "energy_j": float(sim.recorder.energy_j),
 }, default=str))
 """
 
@@ -79,7 +90,7 @@ def _api_root() -> Path | None:
 def test_product_handler_runs_through_the_plugin_contract(arm, tmp_path):
     (tmp_path / "bench.yaml").write_text(BENCH)
     env = {**os.environ, "OMP_NUM_THREADS": "1"}
-    out = subprocess.run([sys.executable, "-c", SCRIPT, str(arm), str(_api_root()), str(tmp_path)],
+    out = subprocess.run([sys.executable, "-c", SCRIPT, str(arm), str(_api_root()), str(tmp_path), "slow_room"],
                          capture_output=True, text=True, env=env, timeout=300)
     assert out.returncode == 0, out.stderr[-3000:]
     result = json.loads(out.stdout.strip().splitlines()[-1])
@@ -96,6 +107,25 @@ def test_product_handler_runs_through_the_plugin_contract(arm, tmp_path):
     assert "vtherm_smartpi.vtbench" in runtime["storage_keys"]       # debounced state writes went through the store
     assert runtime["time_zone"] == "Etc/GMT+2"
     assert result["store_restored"]
+    assert result["valve_mode"] is False and result["valve_frac"] is None
+
+
+@pytest.mark.skipif(not _snapshots() or _api_root() is None, reason="no SmartPI or vtherm_api snapshot in the cache")
+@pytest.mark.parametrize("arm", _snapshots()[-1:], ids=lambda p: p.name)
+def test_product_handler_drives_a_valve_thermostat(arm, tmp_path):
+    (tmp_path / "bench.yaml").write_text(BENCH)
+    env = {**os.environ, "OMP_NUM_THREADS": "1"}
+    out = subprocess.run([sys.executable, "-c", SCRIPT, str(arm), str(_api_root()), str(tmp_path), "slow_room_valve"],
+                         capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr[-3000:]
+    result = json.loads(out.stdout.strip().splitlines()[-1])
+    # the plugin sees a valve scheduler; the valve takes whole percents, the plant the matching share of power
+    assert result["valve_mode"] is True and result["receipt_callbacks"] == 1
+    assert result["n_calc"] == result["calc_rows"] > 100 and result["cycles"] >= 2
+    assert result["runtime"]["task_errors"] == []
+    percent = result["valve_percents"][0]
+    assert isinstance(percent, int) and result["valve_frac"] == percent / 100.0
+    assert result["energy_j"] > 0.0
 
 
 def test_smartpi_probes_fail_loudly_with_the_arm_and_the_missing_name():

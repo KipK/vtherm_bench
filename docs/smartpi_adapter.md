@@ -34,10 +34,16 @@ cycle) -> `async_control_heating(timestamp)`; setpoint change -> `update_states`
 - VT thermostat runtime (`runtime.py`, `InterfaceThermostatRuntime` + temperature timestamps): measurements, EMA and
   slope (replica of VT's helpers), setpoint, HVAC mode, `on_percent` (clamp by `max_on_percent`, none), device state,
   `async_control_heating` (slope ageing of VT's window manager, the handler's `control_heating`, then
-  `should_publish_intermediate`), `async_underlying_entity_turn_off` (cycle cancelled, switch off). Window, safety and
+  `should_publish_intermediate`), `async_underlying_entity_turn_off` (cycle cancelled, switch off or valve closed). Window, safety and
   power managers are inert; the HVAC off reason is none; attributes and state publication are not simulated.
   VT's own configuration entry: SmartPI proportional function, the actuator's cycle, minimal delays 0.
-- Cycle scheduler: the replica of VT `cycle_scheduler.py` (switch, receipts), exposed through the scheduler contract.
+  Over a valve (`valve` actuator): `valve_open_percent`, `_auto_regulation_dpercent`, `_auto_regulation_period_min`
+  and one underlying valve with the default opening settings (what SmartPI's valve settings check reads); the
+  recalculation is `ThermostatOverValve.recalculate` (five positional arguments, period gate, the command retained as
+  a whole percent); `valve_diagnostics` is not simulated (an error if read). SmartPI's valve linearization stays at
+  its configured default (off).
+- Cycle scheduler: the replica of VT `cycle_scheduler.py` (switch and valve paths, receipts), exposed through the
+  scheduler contract (`is_valve_mode` true for a valve).
 - Home Assistant: `hass.config` (home position, time zone, language `en`), the plugin's config entry for the
   thermostat (options: the bench's `config` and the cell's learning start), `states.get` (none set so far); the bus,
   VT events, persistent notifications and repair issues are recorded; translations are empty.

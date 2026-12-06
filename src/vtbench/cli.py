@@ -331,7 +331,7 @@ def cmd_clean(args) -> int:
 def cmd_diff_traces(args) -> int:
     from .trace_diff import diff_run
 
-    result = diff_run(args.old, args.new)
+    result = diff_run(args.old, args.new, until_h=args.until_h)
     for line in result.lines:
         _print(line)
     _print("IDENTICAL" if result.identical else "DIFFERENT")
@@ -406,6 +406,8 @@ def build_parser() -> argparse.ArgumentParser:
     diff = commands.add_parser("diff-traces", help="compare an old-chain run with a run of this tool, bit for bit")
     diff.add_argument("old", type=Path, help="summary JSON of the old run (runs/<key>.json, traces/<key>.npz beside)")
     diff.add_argument("new", type=Path, help="folder of the new run (trace.npz, record.json)")
+    diff.add_argument("--until-h", type=float, default=None, metavar="H",
+                      help="compare the grid and the calculations up to this hour only (no summary values)")
     diff.set_defaults(func=cmd_diff_traces)
     diff_runs = commands.add_parser("diff-runs", help="compare two runs of this tool, bit for bit")
     diff_runs.add_argument("first", type=Path, help="folder of a run (trace.npz, record.json)")

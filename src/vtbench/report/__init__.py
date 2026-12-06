@@ -123,6 +123,8 @@ def _setpoint_text(setpoint: dict) -> str:
 def _outdoor_text(outdoor: dict) -> str:
     if "constant_c" in outdoor:
         return f"constant {outdoor['constant_c']} °C"
+    if "steps" in outdoor:
+        return ", ".join(f"from {x['from_h']:g} h {x['c']:g} °C" for x in outdoor["steps"])
     return json.dumps(outdoor)
 
 
@@ -316,7 +318,9 @@ class ReportBuilder:
                           "setpoint": _setpoint_text(c.setpoint), "mode": c.mode, "judged": name in judged,
                           "options": c.options or None, "note": c.note,
                           "events": [f"{t:g} h: {s}" + (f" {json.dumps(data)}" if data else "")
-                                     for t, s, data, *_ in (c.events or ())]})
+                                     for t, s, data, *_ in (c.events or ())]
+                          + [f"{t:g} h: plant change {json.dumps(factors)}"
+                             for t, factors in (c.plant_changes or ())]})
         metric_notes = {k: (v or {}).get("note", "") for k, v in (d.data.get("metrics") or {}).items()}
         metrics = [{"name": m.name, "function": m.function, "note": metric_notes.get(m.name, "")}
                    for m in self.spec.metrics.values()]

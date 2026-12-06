@@ -52,8 +52,8 @@ vtbench clean <bench> [--all]   # remove the pilot and the run data of other fre
                                 # without a freeze it refuses unless --all)
 vtbench run <bench> --arm A --cell C --seed N [--hours H] [--out DIR]
                                 # one run in this process: trace.npz + record.json
-vtbench diff-traces <old runs/KEY.json> <new run dir>
-                                # bit-for-bit comparison with a run of the old bench chain
+vtbench diff-traces <old runs/KEY.json> <new run dir> [--until-h H]
+                                # bit-for-bit comparison with a run of the old bench chain (--until-h: a prefix)
 vtbench diff-runs <run dir> <run dir> [--ignore PATH ...]
                                 # bit-for-bit comparison of two runs of this tool (PATH: dotted record path left
                                 # out, e.g. the arm name when two arms must run alike)
@@ -94,8 +94,10 @@ through the plugin contract with a simulated VT thermostat runtime and Home Assi
 Options and timed events. `algorithm_options` apply to every run; an arm may add `options` (the same tree with other
 options is another arm) and a cell may add `options` (a configured coefficient per cell); `config` mappings merge key
 by key, and a key set by both an arm and a cell is an error. A cell's `events` are timed service calls on the
-thermostat, `[{at_h, service, data, note}]` (vt_tpi: `start_auto_tpi_learning`, `stop_auto_tpi_learning`); at the same
-instant they come after the setpoint changes and before the sensor sample.
+thermostat, `{at_h, service, data, note}` (vt_tpi: `start_auto_tpi_learning`, `stop_auto_tpi_learning`), and timed
+plant changes, `{at_h, plant: {heater_power_factor, emitter_lag_factor, loss_factor}, note}` (factors relative to the
+catalog plant; the record's `truth_timeline` follows them); at the same instant the plant changes come first, then
+the setpoint changes, the service calls, and the sensor sample last.
 
 ## Layout
 

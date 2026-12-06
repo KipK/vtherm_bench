@@ -29,6 +29,10 @@ class CommandDelayLine:
         """Steady history: the command was ``command_w`` forever before the start."""
         self.changes = [(-math.inf, float(command_w))]
 
+    def scale(self, factor: float) -> None:
+        """A heater power change: the commands still in the delay line deliver with the new power."""
+        self.changes = [(tc, value * factor) for tc, value in self.changes]
+
     def note_step_start(self, t0: float, command_w: float) -> None:
         if not self.changes:
             self.changes = [(-math.inf, command_w)]

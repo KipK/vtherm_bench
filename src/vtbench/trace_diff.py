@@ -1,7 +1,7 @@
 """Bitwise comparison of a run of the old bench chain with a run of this tool (``vtbench diff-traces``).
 
-Old run: its summary ``runs/<key>.json`` (the traces are read from ``traces/<key>.npz`` next to it). New run: the
-folder holding ``trace.npz`` and ``record.json``. Floats are equal when their bits are equal (NaN equals NaN).
+Old run: its summary ``runs/<key>.json`` (the traces are read from ``traces/<key>.npz`` next to it; the harness
+block is ``db`` or ``hu``). New run: the folder holding ``trace.npz`` and ``record.json``. Floats are equal when their bits are equal (NaN equals NaN).
 The first difference of each part is reported: grid sample (time, channel), calculation row (time, channel), or
 summary value (path).
 """
@@ -102,22 +102,45 @@ def _first_json_difference(a, b, path: str = "") -> str | None:
     return None
 
 
-def _old_estimator_state(state: dict) -> dict:
-    return {ESTIMATOR_STATE_KEYS[k]: v for k, v in state.items()}
+_MISSING = object()
 
 
-def diff_run(old_summary: Path, new_dir: Path) -> DiffResult:
+def _get_or_missing(data, path: str):
+    try:
+        return _get(data, path)
+    except (KeyError, IndexError, TypeError, ValueError):
+        return _MISSING
+
+
+def _old_block(old_json: dict) -> tuple[str, dict]:
+    """The harness block of the old summary: ``db`` or ``hu`` (the two harness variants of the old chain)."""
+    for name in ("db", "hu"):
+        if isinstance(old_json.get(name), dict):
+            return name, old_json[name]
+    raise ValueError("old summary: no harness block (db or hu)")
+
+
+def diff_run(old_summary: Path, new_dir: Path, until_h: float | None = None) -> DiffResult:
+    """Compare an old-chain run with a run of this tool. ``until_h``: compare the grid and the calculation rows up to
+    that hour only (a prefix: the new run may be shorter, or the old harness did something past it that the tool
+    does not reproduce); the end-of-run summary values are then not compared. Old per-calculation channels and
+    estimator state keys the tool does not record are listed, not compared; so are summary paths absent from either
+    run."""
     res = DiffResult()
     old_json = json.loads(old_summary.read_text(encoding="utf-8"))
     old_npz = np.load(old_summary.parent.parent / "traces" / f"{old_summary.stem}.npz")
     new_json = json.loads((new_dir / "record.json").read_text(encoding="utf-8"))
     new_npz = np.load(new_dir / "trace.npz")
+    limit_s = None if until_h is None else float(until_h) * 3600.0
 
     # one-minute grid
     t_old = old_npz["t"]
+    n_old = len(t_old) if limit_s is None else int(np.searchsorted(t_old, limit_s, side="right"))
+    t_new = new_npz["grid_t"]
+    n_new = len(t_new) if limit_s is None else int(np.searchsorted(t_new, limit_s, side="right"))
     grid_bad = False
     for old_name, new_name in GRID_CHANNELS.items():
-        a, b = old_npz[old_name], new_npz[new_name]
+        a, b = old_npz[old_name][:n_old], new_npz[new_name][:n_new]
         if a.shape != b.shape:
             res.fail(f"grid {old_name}: shape {a.shape} != {b.shape}")
             grid_bad = True
@@ -129,16 +152,22 @@ def diff_run(old_summary: Path, new_dir: Path) -> DiffResult:
                      f"old {a[i]!r} new {b[i]!r} ({int((~eq).sum())} samples differ)")
             grid_bad = True
     if not grid_bad:
-        res.ok(f"grid: identical ({len(t_old)} samples x {len(GRID_CHANNELS)} channels)")
+        span = "" if limit_s is None else f", up to {until_h:g} h"
+        res.ok(f"grid: identical ({n_old} samples x {len(GRID_CHANNELS)} channels{span})")
 
     # per-calculation rows
     old_fields = [str(x) for x in old_npz["glog_fields"]]
     new_fields = [str(x) for x in new_npz["calc_fields"]]
     ga, gb = old_npz["glog"], new_npz["calc"]
+    if limit_s is not None:
+        ga = ga[ga[:, 0] <= limit_s]
+        gb = gb[gb[:, new_fields.index("t")] <= limit_s]
+    compared = [(j, name, new_fields.index(CALC_CHANNELS[name])) for j, name in enumerate(old_fields)
+                if CALC_CHANNELS.get(name) in new_fields]
+    skipped = [name for name in old_fields if CALC_CHANNELS.get(name) not in new_fields]
     n = min(len(ga), len(gb))
     first = None
-    for j, old_name in enumerate(old_fields):
-        k = new_fields.index(CALC_CHANNELS[old_name])
+    for j, old_name, k in compared:
         eq = _bits_equal(ga[:n, j], gb[:n, k])
         if not eq.all():
             i = int(np.argmin(eq))
@@ -151,24 +180,51 @@ def diff_run(old_summary: Path, new_dir: Path) -> DiffResult:
     if len(ga) != len(gb):
         res.fail(f"calculations: {len(ga)} rows old, {len(gb)} rows new")
     if first is None and len(ga) == len(gb):
-        res.ok(f"calculations: identical ({len(ga)} rows x {len(old_fields)} channels)")
+        res.ok(f"calculations: identical ({len(ga)} rows x {len(compared)} channels)")
+    if skipped:
+        res.ok(f"calculations: old channels not recorded by the tool, not compared: {', '.join(skipped)}")
 
-    # summary values
-    bad = 0
+    # summary values (whole runs only)
+    if limit_s is not None:
+        res.ok("summary: not compared (prefix comparison)")
+        return res
+    block_name, block = _old_block(old_json)
+    bad, done, absent = 0, 0, []
     for old_path, new_path in SUMMARY_PATHS.items():
-        d = _first_json_difference(_get(old_json, old_path), _get(new_json, new_path), old_path)
+        if old_path.startswith("db."):
+            old_value = _get_or_missing(block, old_path[3:])
+            old_path = f"{block_name}.{old_path[3:]}"
+        else:
+            old_value = _get_or_missing(old_json, old_path)
+        new_value = _get_or_missing(new_json, new_path)
+        if old_value is _MISSING or new_value is _MISSING:
+            absent.append(old_path)
+            continue
+        done += 1
+        d = _first_json_difference(old_value, new_value, old_path)
         if d:
             res.fail(f"summary {d}")
             bad += 1
-    knob = old_json["db"]["knob"]
-    states = [("build", _old_estimator_state(knob["builds"][0]["state"])), ("end", _old_estimator_state(knob["end"]))]
-    for name, state in states:
-        d = _first_json_difference(state, new_json["probes"]["estimator_state"][name], f"estimator_state.{name}")
-        if d:
-            res.fail(f"summary {d}")
-            bad += 1
+    knob = block.get("knob") or {}
+    new_states = (new_json.get("probes") or {}).get("estimator_state") or {}
+    for name, old_state in (("build", ((knob.get("builds") or [{}])[0]).get("state")), ("end", knob.get("end"))):
+        if not isinstance(old_state, dict) or name not in new_states:
+            absent.append(f"estimator_state.{name}")
+            continue
+        for old_key, value in old_state.items():
+            new_key = ESTIMATOR_STATE_KEYS.get(old_key)
+            if new_key is None or new_key not in new_states[name]:
+                absent.append(f"estimator_state.{name}.{old_key}")
+                continue
+            done += 1
+            d = _first_json_difference(value, new_states[name][new_key], f"estimator_state.{name}.{old_key}")
+            if d:
+                res.fail(f"summary {d}")
+                bad += 1
     if not bad:
-        res.ok(f"summary: identical ({len(SUMMARY_PATHS) + len(states)} values)")
+        res.ok(f"summary: identical ({done} values)")
+    if absent:
+        res.ok(f"summary: absent from one of the runs, not compared: {', '.join(absent)}")
     return res
 
 

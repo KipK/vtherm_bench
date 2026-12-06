@@ -13,6 +13,8 @@ from typing import Any
 
 import yaml
 
+from ..simulation.spec import PLANT_CHANGE_FACTORS
+
 DESCRIPTION_FILE_NAME = "bench.yaml"
 BENCH_METRICS_FILE_NAME = "metrics.py"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
@@ -71,6 +73,8 @@ class CellSpec:
     options: dict = field(default_factory=dict)
     # Timed service calls: (hour from the start, service name of the algorithm adapter, service data).
     events: tuple = ()
+    # Timed plant changes: (hour from the start, {factor name: factor}), factors relative to the catalog plant.
+    plant_changes: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -312,23 +316,66 @@ def merge_options(bench: dict, arm: dict, cell: dict, *, where: str = "") -> dic
     return out
 
 
-def _events(where: str, data: Any) -> tuple:
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _events(where: str, data: Any) -> tuple[tuple, tuple]:
+    """Timed events of a cell: service calls ``{at_h, service, data?, note?}`` and plant changes
+    ``{at_h, plant: {factor: value}, note?}``. Returns (service calls, plant changes), each sorted by time."""
     if data is None:
-        return ()
+        return (), ()
     if not isinstance(data, list):
         raise DescriptionError(f"{where}: expected a list of timed events")
-    out = []
+    services, plant_changes = [], []
     for i, item in enumerate(data):
-        spec = _check_keys(f"{where}[{i}]", item, {"at_h", "service"}, {"data", "note"})
+        at = f"{where}[{i}]"
+        if isinstance(item, dict) and "plant" in item:
+            spec = _check_keys(at, item, {"at_h", "plant"}, {"note"})
+        else:
+            spec = _check_keys(at, item, {"at_h", "service"}, {"data", "note"})
         at_h = spec["at_h"]
-        if not isinstance(at_h, (int, float)) or isinstance(at_h, bool) or at_h < 0:
-            raise DescriptionError(f"{where}[{i}].at_h: expected a number of hours >= 0")
-        _check_name(f"{where}[{i}].service", spec["service"])
+        if not _is_number(at_h) or at_h < 0:
+            raise DescriptionError(f"{at}.at_h: expected a number of hours >= 0")
+        if "plant" in spec:
+            factors = _check_keys(f"{at}.plant", spec["plant"], set(), set(PLANT_CHANGE_FACTORS))
+            if not factors:
+                raise DescriptionError(f"{at}.plant: at least one factor ({', '.join(PLANT_CHANGE_FACTORS)})")
+            for key, value in factors.items():
+                if not _is_number(value) or value <= 0:
+                    raise DescriptionError(f"{at}.plant.{key}: expected a positive number")
+            plant_changes.append((float(at_h), {k: float(v) for k, v in factors.items()}))
+            continue
+        _check_name(f"{at}.service", spec["service"])
         payload = spec.get("data") or {}
         if not isinstance(payload, dict):
-            raise DescriptionError(f"{where}[{i}].data: expected a mapping")
-        out.append((float(at_h), str(spec["service"]), dict(payload)))
-    return tuple(sorted(out, key=lambda e: e[0]))
+            raise DescriptionError(f"{at}.data: expected a mapping")
+        services.append((float(at_h), str(spec["service"]), dict(payload)))
+    return tuple(sorted(services, key=lambda e: e[0])), tuple(sorted(plant_changes, key=lambda e: e[0]))
+
+
+def _outdoor(where: str, data: Any) -> dict:
+    """``{constant_c: C}`` or ``{steps: [{from_h, c}, ...]}`` (the first step from 0 h, then later ones in order)."""
+    outdoor = _check_keys(where, data, set(), {"constant_c", "steps"})
+    if len(outdoor) != 1:
+        raise DescriptionError(f"{where}: one program expected (constant_c or steps)")
+    if "constant_c" in outdoor:
+        if not _is_number(outdoor["constant_c"]):
+            raise DescriptionError(f"{where}.constant_c: expected a number")
+        return dict(outdoor)
+    steps = outdoor["steps"]
+    if not isinstance(steps, list) or not steps:
+        raise DescriptionError(f"{where}.steps: expected a non-empty list")
+    out = []
+    for i, item in enumerate(steps):
+        step = _check_keys(f"{where}.steps[{i}]", item, {"from_h", "c"}, set())
+        if not _is_number(step["from_h"]) or not _is_number(step["c"]):
+            raise DescriptionError(f"{where}.steps[{i}]: from_h and c are numbers")
+        out.append({"from_h": float(step["from_h"]), "c": float(step["c"])})
+    starts = [x["from_h"] for x in out]
+    if starts[0] != 0.0 or any(b <= a for a, b in zip(starts, starts[1:])):
+        raise DescriptionError(f"{where}.steps: the first step starts at 0 h, the next ones later, in order")
+    return {"steps": out}
 
 
 def _cell(name: str, data: Any) -> CellSpec:
@@ -341,9 +388,7 @@ def _cell(name: str, data: Any) -> CellSpec:
     mode = str(spec.get("mode", "HEAT"))
     if mode not in ("HEAT", "COOL"):
         raise DescriptionError(f"{where}.mode: HEAT or COOL")
-    outdoor = _check_keys(f"{where}.outdoor", spec["outdoor"], set(), {"constant_c"})
-    if set(outdoor) != {"constant_c"}:
-        raise DescriptionError(f"{where}.outdoor: one program expected (constant_c)")
+    outdoor = _outdoor(f"{where}.outdoor", spec["outdoor"])
     setpoint = _check_keys(f"{where}.setpoint", spec["setpoint"], {"daily"}, set())
     if not isinstance(setpoint["daily"], list) or not setpoint["daily"]:
         raise DescriptionError(f"{where}.setpoint.daily: expected a non-empty list")
@@ -354,8 +399,9 @@ def _cell(name: str, data: Any) -> CellSpec:
     start = _check_keys(f"{where}.start", spec.get("start") or {}, set(), {"learning_start"})
     legacy = _check_keys(f"{where}.legacy", spec.get("legacy") or {}, set(),
                          {"noise_stream_key", "queue_marks_h", "note"})
+    services, plant_changes = _events(f"{where}.events", spec.get("events"))
     return CellSpec(name=name, plant=spec["plant"], emitter=spec["emitter"], sensor=spec["sensor"],
                     actuator=spec["actuator"], outdoor=dict(outdoor), setpoint=dict(setpoint), mode=mode,
                     start=dict(start), legacy=dict(legacy), note=str(spec.get("note", "")),
                     options=_options(f"{where}.options", spec.get("options")),
-                    events=_events(f"{where}.events", spec.get("events")))
+                    events=services, plant_changes=plant_changes)

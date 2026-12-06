@@ -4,7 +4,9 @@
 VT replica of the engine (``VtThermostat``: measurements, setpoint, mode, slope) and its cycle scheduler replica,
 which ``CycleSchedulerApi`` exposes through the ``InterfaceCycleScheduler`` contract (async calls, receipt callbacks
 with a remover). It follows Versatile Thermostat (``thermostat_prop.py``, ``base_thermostat.py``) for a switch
-thermostat:
+thermostat, and ``thermostat_valve.py`` for a thermostat over a valve (its ``valve_open_percent``, its valve
+regulation settings ``_auto_regulation_dpercent`` and ``_auto_regulation_period_min``, its underlying valve with the
+default opening settings, the attributes a plugin reads):
 
 - ``on_percent``: the algorithm's on percent, clamped by ``max_on_percent`` (none here); no safety mode;
 - ``async_control_heating(timestamp, force)``: the slope is aged (VT's window manager, ``manage_window_auto(in_cycle=
@@ -117,6 +119,12 @@ class ThermostatRuntime:
         self.power_manager = _InertManager()
         self.events: list[list] = []          # VT events sent by the plugin (send_event)
         self.state_writes = 0
+        valve = thermostat.valve
+        if valve is not None:
+            # ThermostatOverValve attributes read by plugins (valve settings check of SmartPI)
+            self._auto_regulation_dpercent = valve.dpercent
+            self._auto_regulation_period_min = valve.period_min
+            self._underlyings = [valve.underlying]
 
     def __str__(self) -> str:
         return f"VersatileThermostat-{self._name}"
@@ -239,7 +247,17 @@ class ThermostatRuntime:
         return val
 
     @property
+    def valve_open_percent(self) -> int:
+        """``ThermostatOverValve.valve_open_percent``; a switch thermostat has none (AttributeError, as in VT)."""
+        valve = self._th.valve
+        if valve is None:
+            raise AttributeError("a switch thermostat has no valve_open_percent")
+        return valve.valve_open_percent
+
+    @property
     def valve_diagnostics(self) -> tuple:
+        if self._th.valve is not None:
+            raise NotImplementedError("the valve diagnostics of a thermostat over a valve are not simulated")
         return ()
 
     @property

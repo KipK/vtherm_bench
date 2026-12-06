@@ -10,3 +10,19 @@ two_node_slow_heavy_walls:
   air_outdoor_w_per_c: 7.1
   mass_outdoor_w_per_c: 13.3
   note: slow room with heavy walls; a 0.037 C/min at full power, early passive b 4.5e-4 /min
+two_node_mass_tau_3h_286h:
+  kind: two_node
+  heater_power_w: 1500.0
+  air_capacity_j_per_c: 2000000.0
+  mass_capacity_j_per_c: 20000000.0
+  air_mass_w_per_c: 150.0
+  air_outdoor_w_per_c: 12.0
+  mass_outdoor_w_per_c: 10.0
+  note: room with a heavy mass node; time constants 3.2 h and 286 h; a 0.045 C/min at full power
+# One-node rooms: the air node only; b = 60 * air_outdoor / air_capacity.
+one_node_light_tau_315min:
+  kind: one_node
+  heater_power_w: 1500.0
+  air_capacity_j_per_c: 584000.0
+  air_outdoor_w_per_c: 30.9
+  note: light room without mass; time constant 315 min; a 0.154 C/min at full power

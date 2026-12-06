@@ -2,3 +2,14 @@
 switch_cycle_10min:
   kind: switch
   cycle_min: 10.0
+switch_cycle_4min:
+  kind: switch
+  cycle_min: 4.0
+# valve: one valve driven by the VT cycle scheduler; its opening is the whole percent the VT thermostat over a valve
+# retains (VT regulation dpercent valve_min_change_percent and period valve_min_period_min, default 0 and 0).
+valve_whole_percent_cycle_10min:
+  kind: valve
+  cycle_min: 10.0
+  valve_min_change_percent: 0.0
+  valve_min_period_min: 0
+  note: linear valve (opening = share of the heater power), VT valve defaults (every whole-percent change applied)

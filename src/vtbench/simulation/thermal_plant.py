@@ -8,6 +8,8 @@ state ``xss = M w`` (``M = -A^-1 B``), ``x(t + h) = xss + V (exp(lam h) * V^-1 (
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 
 from .emitter import CommandDelayLine, check_emitter
@@ -16,9 +18,23 @@ from .spec import EmitterSpec, RoomSpec
 
 class ThermalPlant:
     def __init__(self, room: RoomSpec, emitter: EmitterSpec, sign: int) -> None:
+        self.sign = sign
+        self.catalog_room = room
+        self.catalog_emitter = emitter
+        self._build(room, emitter)
+        self.x = np.zeros(self.A.shape[0])
+        self.t = 0.0
+        self.switch_on = False
+        # Valve actuator: the opening (0..1) that feeds the heater; None for a switch actuator.
+        self.valve_frac: float | None = None
+        self.delay_line = CommandDelayLine(self.delay_s)
+        self.last_step_energy_ws = 0.0
+
+    def _build(self, room: RoomSpec, emitter: EmitterSpec) -> None:
+        """The matrices of the room and its emitter (the state ``x`` and the delay line are not touched)."""
         check_emitter(emitter)
         self.room = room
-        self.sign = sign
+        self.emitter = emitter
         self.power_w = float(room.heater_power_w)
         self.delay_s = float(emitter.delay_s)
         self.lags_s = [float(x) for x in emitter.lags_s]
@@ -61,11 +77,27 @@ class ThermalPlant:
         self.V = vec.real
         self.Vinv = np.linalg.inv(self.V)
         self.M = -np.linalg.inv(self.A) @ self.B
-        self.x = np.zeros(m)
-        self.t = 0.0
-        self.switch_on = False
-        self.delay_line = CommandDelayLine(self.delay_s)
-        self.last_step_energy_ws = 0.0
+
+    # -- plant change ------------------------------------------------------------------------------------------------
+    def change(self, *, heater_power_factor: float = 1.0, emitter_lag_factor: float = 1.0,
+               loss_factor: float = 1.0) -> None:
+        """A change of the plant now (a timed plant change). The factors are relative to the catalog plant and
+        emitter: the heater power, the first-order lags of the emitter (its pure delay is kept) and the conductances
+        to the outdoor (air and mass; the air-mass coupling is kept). The matrices are rebuilt; the state (emitter
+        outputs, air, mass) and the delay line are kept, the commands still in the delay line deliver with the new
+        power."""
+        room, emitter = self.catalog_room, self.catalog_emitter
+        new_room = dataclasses.replace(
+            room, heater_power_w=float(room.heater_power_w) * float(heater_power_factor),
+            air_outdoor_w_per_c=float(room.air_outdoor_w_per_c) * float(loss_factor),
+            mass_outdoor_w_per_c=(None if room.mass_outdoor_w_per_c is None
+                                  else float(room.mass_outdoor_w_per_c) * float(loss_factor)))
+        new_emitter = dataclasses.replace(
+            emitter, lags_s=tuple(float(x) * float(emitter_lag_factor) for x in emitter.lags_s))
+        old_power = self.power_w
+        self._build(new_room, new_emitter)
+        if self.power_w != old_power:
+            self.delay_line.scale(self.power_w / old_power)
 
     # -- read-outs -------------------------------------------------------------------------------------------------
     @property
@@ -99,8 +131,15 @@ class ThermalPlant:
         return self.sign * need / (self.power_w * 1.0)
 
     def command_w(self) -> float:
-        """Signed heater command (W) applied now."""
-        return self.sign * self.power_w * 1.0 if self.switch_on else 0.0
+        """Signed heater command (W) applied now: the switch state, or the valve opening."""
+        if self.valve_frac is None:
+            return self.sign * self.power_w * 1.0 if self.switch_on else 0.0
+        return self.sign * self.power_w * 1.0 * self.valve_frac
+
+    @property
+    def heating(self) -> bool:
+        """The actuator lets heat through now (switch on, or valve open)."""
+        return self.switch_on if self.valve_frac is None else self.valve_frac > 0.0
 
     # -- dynamics --------------------------------------------------------------------------------------------------
     def init_steady(self, setpoint: float, outdoor: float, gains_w: float) -> None:

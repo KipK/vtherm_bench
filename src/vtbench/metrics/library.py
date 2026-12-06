@@ -34,19 +34,33 @@ def _accuracy_requires(p: dict) -> list[str]:
     return ["calc.t", f"calc.{param}", f"record.truth.{param}"]
 
 
+_TRUTH_COLUMNS = {"a": 1, "b": 2}
+
+
+def _truth_on_grid(run: RunData, parameter: str, grid: np.ndarray) -> np.ndarray:
+    """The plant truth of ``parameter`` at each grid time: the truth in force (``truth_timeline`` of the record, which
+    follows the timed plant changes), or the truth of the record when the run has no timeline."""
+    timeline = run.record.get("truth_timeline")
+    column = _TRUTH_COLUMNS.get(parameter)
+    if not timeline or len(timeline) < 2 or column is None:
+        return np.full(len(grid), float(run.channel(f"record.truth.{parameter}")))
+    starts = np.array([float(row[0]) for row in timeline])
+    values = np.array([float(row[column]) for row in timeline])
+    return values[np.maximum(np.searchsorted(starts, grid, side="right") - 1, 0)]
+
+
 @metric("model_accuracy", requires=_accuracy_requires)
 def model_accuracy(run: RunData, *, parameter: str = "b", from_h: float = 0.0, to_h: float | None = None,
                    step_s: float = 60.0) -> dict:
-    """Error of a published model parameter relative to the plant truth, on a grid from ``from_h`` to ``to_h``
-    (zero-order hold of the calculation channel): time-averaged |rel| (``abs_rel_mean``), signed (``rel_mean``),
-    noise (``rel_std``, standard deviation of rel), final value (``final_rel``, ``final_abs_rel``) and the number of
-    changes of the published value on the grid (``changes``)."""
+    """Error of a published model parameter relative to the plant truth in force (it follows the timed plant
+    changes), on a grid from ``from_h`` to ``to_h`` (zero-order hold of the calculation channel): time-averaged |rel|
+    (``abs_rel_mean``), signed (``rel_mean``), noise (``rel_std``, standard deviation of rel), final value
+    (``final_rel``, ``final_abs_rel``) and the number of changes of the published value on the grid (``changes``)."""
     t = run.channel("calc.t")
     values = run.channel(f"calc.{parameter}")
-    truth = float(run.channel(f"record.truth.{parameter}"))
     grid = np.arange(float(from_h) * HOUR_S, _end_h(run, to_h) * HOUR_S, float(step_s))
     held = hold_on_grid(t, values, grid)
-    rel = held / np.full(len(grid), truth) - 1.0
+    rel = held / _truth_on_grid(run, parameter, grid) - 1.0
     return {
         "abs_rel_mean": float(np.mean(np.abs(rel))),
         "rel_mean": float(np.mean(rel)),

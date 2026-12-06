@@ -156,6 +156,9 @@ class VtTpiHandler(ProductHandlerDriver):
         from custom_components.versatile_thermostat import const as vt_const
         from custom_components.versatile_thermostat.prop_handler_tpi import TPIHandler
 
+        if spec.actuator.kind != "switch":
+            raise ValueError(f"the vt_tpi adapter drives a switch thermostat; actuator '{spec.actuator.kind}' is not "
+                             f"supported (VT's valve TPI path is not reproduced)")
         config = dict(options["config"] or {})
         unknown = set(config) - _vt_config_keys(vt_const)
         if unknown:

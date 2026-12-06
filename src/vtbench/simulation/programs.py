@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import bisect
+
 from .spec import DAY_S, HOUR_S, OutdoorProgram, SetpointProgram
 
 
@@ -9,6 +11,17 @@ def outdoor_function(program: OutdoorProgram):
     if program.kind == "constant":
         value = float(program.constant_c)
         return lambda t, _c=value: _c
+    if program.kind == "steps":
+        starts = [float(t) for t, _ in program.steps]
+        values = [float(c) for _, c in program.steps]
+        if not starts or starts[0] != 0.0 or any(b <= a for a, b in zip(starts, starts[1:])):
+            raise ValueError("outdoor steps: the first starts at 0 h, the next ones later, in order")
+
+        def stepped(t: float, _starts=starts, _values=values) -> float:
+            """The value of the last step started at or before ``t``."""
+            return _values[max(0, bisect.bisect_right(_starts, t) - 1)]
+
+        return stepped
     raise ValueError(f"unknown outdoor program '{program.kind}'")
 
 

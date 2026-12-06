@@ -6,7 +6,10 @@
   hvac_mode, power_shedding=False, off_reason=None)``;
 - ``update_states()`` on a setpoint or mode change: ``recalculate()``, ``control_heating(force=True)``, then the
   handler's ``on_state_changed()``;
-- the VT periodic control timer (every cycle) calls ``control_heating(force=False)`` with its timestamp.
+- the VT periodic control timer (every cycle) calls ``control_heating(force=False)`` with its timestamp;
+- a thermostat over a valve (``valve``, ``vt_replica/valve.py``) recalculates as ``ThermostatOverValve.recalculate``
+  (period gate, positional calculation with five arguments, the valve command retained); ``update_states`` passes
+  its force flag to that recalculation.
 
 The algorithm handler (``calculate`` for the positional recalculation, ``control_heating``, ``on_state_changed``,
 ``startup``) is given by the algorithm adapter: the product's handler driven through the plugin contract
@@ -47,6 +50,7 @@ class VtThermostat:
         self.ext_value: float | None = None
         self.ext_time: float | None = None    # time of the last outdoor value change
         self.cycle_timer_gen = 0
+        self.valve = None                     # ValveCommand of a thermostat over a valve (None: over a switch)
 
     # -- measurements ----------------------------------------------------------------------------------------------
     def publish(self, t: float, value: float) -> None:
@@ -79,7 +83,10 @@ class VtThermostat:
         sim.queue.push(t + self.sensor.sampling_s, Priority.SENSOR, "sensor")
 
     # -- VT calls ----------------------------------------------------------------------------------------------------
-    def recalculate(self) -> None:
+    def recalculate(self, force: bool = False) -> None:
+        if self.valve is not None:
+            self.valve.recalculate(force)
+            return
         self.handler.calculate(
             self.target,
             self.pub_value,
@@ -92,8 +99,20 @@ class VtThermostat:
         if self.hvac_mode != self.hvac_off:
             self.handler.after_control_step()
 
+    def valve_calculate(self) -> None:
+        """``ThermostatOverValve.recalculate``'s calculation: five positional arguments."""
+        self.handler.calculate(
+            self.target,
+            self.pub_value,
+            self.ext_value,
+            self.slope.last_slope,
+            self.hvac_mode or self.hvac_off,
+        )
+        if self.hvac_mode != self.hvac_off:
+            self.handler.after_control_step()
+
     def update_states(self) -> None:
-        self.recalculate()
+        self.recalculate(force=True)
         self.handler.control_heating(force=True)
         self.handler.on_state_changed()
 
@@ -102,10 +121,13 @@ class VtThermostat:
         self.update_states()
 
     def device_active(self) -> bool:
-        return self.sim.plant.switch_on
+        return self.sim.plant.heating
 
     def device_turn_off(self) -> None:
-        self.sim.plant.switch_on = False
+        if self.valve is not None:
+            self.valve.turn_off()
+        else:
+            self.sim.plant.switch_on = False
 
     # -- VT periodic control timer ---------------------------------------------------------------------------------
     def start_cycle_timer(self) -> None:

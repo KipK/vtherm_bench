@@ -22,7 +22,7 @@ FIELDS = {
     "emitters": ({"delay_s", "lags_s"}, {"note"}),
     "sensors": ({"sampling_s", "quantum_c", "noise_half_width_c", "report_delta_c", "min_interval_s", "heartbeat_s",
                  "outdoor_quantum_c"}, {"outdoor_decimals", "note"}),
-    "actuators": ({"kind", "cycle_min"}, {"note"}),
+    "actuators": ({"kind", "cycle_min"}, {"valve_min_change_percent", "valve_min_period_min", "note"}),
 }
 
 

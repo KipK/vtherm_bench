@@ -58,8 +58,19 @@ class SensorSpec:
 
 @dataclass(frozen=True)
 class ActuatorSpec:
-    kind: str           # "switch" (VT cycle scheduler, one switch)
+    """Actuator driven by the VT cycle scheduler.
+
+    ``switch``: one on/off switch (on for a share of each cycle). ``valve``: one valve whose opening is the whole
+    percent VT retains (VT ``ThermostatOverValve``), with VT's two filters of the valve command: an opening change
+    smaller than ``valve_min_change_percent`` is not applied, and a command less than ``valve_min_period_min``
+    minutes after the last applied one is deferred (VT's regulation dpercent and period; 0 and 0: every command
+    applied).
+    """
+
+    kind: str           # "switch" | "valve"
     cycle_min: float
+    valve_min_change_percent: float = 0.0
+    valve_min_period_min: int = 0
 
 
 @dataclass(frozen=True)
@@ -72,8 +83,16 @@ class SetpointProgram:
 
 @dataclass(frozen=True)
 class OutdoorProgram:
-    kind: str           # "constant"
+    """Outdoor temperature. ``constant``: ``constant_c``. ``steps``: ``steps`` = ((from s, C), ...) sorted, the first
+    at 0: the value of the last step started at or before the time."""
+
+    kind: str           # "constant" | "steps"
     constant_c: float = 0.0
+    steps: tuple[tuple[float, float], ...] = ()
+
+
+# Plant change factors of a timed plant change, relative to the plant and emitter of the catalog.
+PLANT_CHANGE_FACTORS = ("heater_power_factor", "emitter_lag_factor", "loss_factor")
 
 
 @dataclass(frozen=True)
@@ -117,6 +136,8 @@ class RunSpec:
     algorithm_options: dict[str, Any] = field(default_factory=dict)
     # Timed service calls of the algorithm: (time s, service name, data), sorted by time.
     events: tuple[tuple[float, str, dict], ...] = ()
+    # Timed plant changes: (time s, {factor name: factor}), sorted by time (``PLANT_CHANGE_FACTORS``).
+    plant_changes: tuple[tuple[float, dict], ...] = ()
     # How the algorithm is driven: "product" (the arm's own handler through the plugin contract; the only mode).
     handler: str = "product"
     start_local: str = "06:00"                  # local clock time at t = 0

@@ -92,7 +92,7 @@ All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run d
 | `reference` | `--cell C` (repeatable, default all), `--arm A` (default the reference arm), `--seeds N ...` (default the bench's), `--jobs N` (2), `--min-free-mb M` (1500) | vt_tpi: the Kint references of each cell (short runs, cached in `<cache>/references/<study key>/`) into `<bench>/references.json`; prints the values per cell. Refreeze afterwards (evaluation part). Exit 1 when the search fails |
 | `clean` | `--all` | remove the pilot and the lots of other freezes; `--all` the current lot too. Without a `freeze.json` it refuses (exit 1) unless `--all` |
 | `run` | `--arm A --cell C --seed N` (required), `--hours H`, `--out DIR`, `--materialise-store-writes` | ONE run in the current process (debug; needs no freeze) into `<cache>/runs/<bench>/unfrozen/<arm>/<cell>/seed_<N>/` or `--out`. A long run blocks: use `--hours` small |
-| `diff-traces` | `old new` | compare a run of the OLD bench chain (`runs/<key>.json` + `traces/<key>.npz`) with a run folder, bit for bit |
+| `diff-traces` | `old new [--until-h H]` | compare a run of the OLD bench chain (`runs/<key>.json` + `traces/<key>.npz`, harness block `db` or `hu`) with a run folder, bit for bit; `--until-h`: grid and calculations up to H only, no summary; old channels the tool does not record are listed, not compared |
 | `diff-runs` | `first second`, `--ignore PATH` (repeatable dotted record path) | compare two run folders of this tool, bit for bit (identity checks after a code change, or of two arms that must run alike: `--ignore run --ignore arm --ignore spec.arm --ignore spec.algorithm_options`); prints IDENTICAL/DIFFERENT |
 
 `lot`/`pilot` use persistent worker processes (one arm each, `OMP_NUM_THREADS=1`). A failed run is recorded in
@@ -144,20 +144,29 @@ diff of the tree at `ref`; if its header holds `# head: <40-hex sha>` it must eq
 arms are usually the same `ref` with a patch or other options. The snapshots are read-only: never try to edit an arm in the cache; make a patch.
 
 Cell (the first six keys required): `plant`, `emitter`, `sensor`, `actuator` (catalog names), `outdoor`
-(`{constant_c: number}`, the only program), `setpoint` (`{daily: [{at: "HH:MM", c: number}, ...]}`, quoted times,
+(`{constant_c: number}`, or `{steps: [{from_h: 0, c: number}, {from_h: hours, c: number}, ...]}`: the value of the
+last step started, the first at 0 h), `setpoint` (`{daily: [{at: "HH:MM", c: number}, ...]}`, quoted times,
 repeated every day), `mode` (`HEAT` default or `COOL`), `start` (`{learning_start: bootstrap}`, default `bootstrap`),
-`options` (algorithm options of this cell, e.g. a configured starting coefficient), `events` (timed service calls,
-below), `legacy` (`noise_stream_key`, `queue_marks_h`, `note`: the sensor noise stream and queue marks of the old
+`options` (algorithm options of this cell, e.g. a configured starting coefficient), `events` (timed service calls
+and plant changes, below), `legacy` (`noise_stream_key`, `queue_marks_h`, `note`: the sensor noise stream and queue marks of the old
 bench chain, to share its noise), `note`.
 
 Options of a run: `algorithm_options`, then the arm's `options` and the cell's `options` on top; `config` mappings are
 merged key by key; an option (or `config` key) set by both the arm and the cell is an error.
 
-Timed events (cell `events`): `[{at_h: hours >= 0, service: name, data: {..}, note}]`, sorted by time; at that time
-the engine calls the algorithm's service, as a Home Assistant service call on the thermostat. Same-instant order:
-setpoint changes, then services, before the sensor sample. Services: smartpi none yet; vt_tpi
-`start_auto_tpi_learning` (`reinitialise`, default true) and `stop_auto_tpi_learning`. Plant changes, overrides,
-mode off/on and restarts do not exist yet.
+Timed events (cell `events`), sorted by time:
+- service call `{at_h: hours >= 0, service: name, data: {..}, note}`: at that time the engine calls the algorithm's
+  service, as a Home Assistant service call on the thermostat. Services: smartpi none yet; vt_tpi
+  `start_auto_tpi_learning` (`reinitialise`, default true) and `stop_auto_tpi_learning`.
+- plant change `{at_h, plant: {heater_power_factor, emitter_lag_factor, loss_factor}, note}` (at least one factor,
+  positive): from that time the plant has the catalog plant's heater power, emitter lags (the pure delay is kept) and
+  conductances to the outdoor (air and mass; the air-mass coupling is kept) times the factors. Factors are relative
+  to the catalog entry, never to an earlier change. The state is kept; the commands still in the emitter delay
+  deliver with the new power. The record's `truth` is the truth at the end of the run and `truth_timeline`
+  (`[[t_s, a, b, emitter_first_moment_s], ...]`, one row at 0 and one per change) the truth in force; `model_accuracy`
+  follows the timeline, `drift_time` measures the distance to the new truth.
+Same-instant order: plant changes, setpoint changes, services, before the sensor sample. Overrides, mode off/on and
+restarts do not exist yet.
 
 Evaluation sections (details and semantics: `docs/evaluation.md`):
 - `metrics`: `<instance>: {function, params, note}`; values are addressed as `<instance>.<value name>`.
@@ -219,13 +228,24 @@ probes, references and metric settings are in `docs/vt_tpi_adapter.md`.
 
 ## Catalog (`catalog/*.yaml`, one mapping per kind; names describe the physics)
 
-- plants: `two_node_slow_heavy_walls` (two-node room, 1500 W, air + heavy walls, slow: a 0.037 C/min at full power).
-- emitters: `delay_70s_lag_520s` (70 s pure delay then one 520 s first-order lag: electric convector class).
+- plants: `two_node_slow_heavy_walls` (two-node room, 1500 W, air + heavy walls, slow: a 0.037 C/min at full power);
+  `two_node_mass_tau_3h_286h` (two-node room, 1500 W, heavy mass node, time constants 3.2 h and 286 h, a 0.045
+  C/min); `one_node_light_tau_315min` (air node only, 1500 W, time constant 315 min, a 0.154 C/min).
+- emitters: `delay_70s_lag_520s` (70 s pure delay then one 520 s first-order lag: electric convector class);
+  `delay_170s_lag_340s`; `delay_300s_lag_1500s` (slow emitter); `delay_132s_lag_132s` (fast emitter).
 - sensors: `precise_0p01_noise_0p02_heartbeat_10min` (0.01 C resolution, +-0.02 C uniform noise, report on change at
-  most every 30 s, 10 min heartbeat).
-- actuators: `switch_cycle_10min` (one on/off switch driven by the VT cycle scheduler, 10 min cycle).
+  most every 30 s, 10 min heartbeat); `precise_0p01_no_noise_heartbeat_5min` (the same without noise, 5 min
+  heartbeat).
+- actuators: `switch_cycle_10min`, `switch_cycle_4min` (one on/off switch driven by the VT cycle scheduler);
+  `valve_whole_percent_cycle_10min` (kind `valve`: one linear valve, its opening is the share of the heater power;
+  VT thermostat over a valve with its valve defaults: the command rounded to a whole percent, every change applied;
+  optional `valve_min_change_percent` and `valve_min_period_min` = VT's regulation dpercent and period).
 
-Engine support today: plant kinds `one_node`/`two_node`, actuator kind `switch`, constant outdoor, daily setpoint. A
+Engine support today: plant kinds `one_node`/`two_node`, actuator kinds `switch` and `valve` (the valve with the
+default opening settings, no sleep mode; the `vt_tpi` adapter refuses a valve), constant or stepped outdoor, daily
+setpoint, timed plant changes. A valve run follows VT's `ThermostatOverValve` (`vt_replica/valve.py`: period gate
+and 20 s deferred recalculation, whole-percent command filter) and the valve path of the cycle scheduler (command
+applied at once inside the running cycle, realised power weighted over the cycle). A
 new component = a new catalog entry (strict fields: `FIELDS` in `src/vtbench/catalog/__init__.py`) with a physical
 name. Never edit an entry used by a frozen bench (it changes its freeze).
 
@@ -244,7 +264,7 @@ stops the run with the arm and the key or attribute.
 
 | Metric | Values | Needs |
 |---|---|---|
-| `model_accuracy` (`parameter` a\|b, `from_h`, `to_h`) | `abs_rel_mean, rel_mean, rel_std, final_rel, final_abs_rel, changes` | `calc.t`, `calc.<parameter>`, `record.truth.<parameter>` |
+| `model_accuracy` (`parameter` a\|b, `from_h`, `to_h`) | `abs_rel_mean, rel_mean, rel_std, final_rel, final_abs_rel, changes` (against the truth in force: `record.truth_timeline`) | `calc.t`, `calc.<parameter>`, `record.truth.<parameter>` |
 | `drift_time` (`change_h`, `parameter`, `near`) | `stay_h, first_h, abs_rel_after, censored_h` | same as above |
 | `learning_timings` (`published_channel`, `stage_end`, `response_model_channel`) | `first_published_h, first_published_censored_h, stage_end_h, stage_end_censored_h` (+ `response_model_*`) | `calc.t`, `calc.b_ok_count`, `record.algorithm.first_stable_h` |
 | `settled_regulation` (`from_h`, `lag_min`, `deadband` (record path or number), `stage_end` (record path or null), `integral_terms` (false: no Ki x integral), ...) | `n_windows, abs_mean_err, mean_err, rms, p2p, shell_share, swing, crossings_per_h, cmd_std, mean_cmd, ki_integral_range, ki_integral_net` | `grid.*`, `record.setpoint_changes`, `record.algorithm.deadband_c`, `record.algorithm.first_stable_h`, `calc.t/on_percent/ki/integral` (defaults) |

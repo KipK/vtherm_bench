@@ -3,6 +3,10 @@
 Each popped event first advances the plant to its time, in segments of at most one sensor sampling period, the
 outdoor temperature and the free gains of a segment taken at its middle; then the event is handled. Events past the
 end of the run stop the loop; the plant is then advanced to the end.
+
+The actuator is a switch (``CycleScheduler``) or a valve (``ValveCycleScheduler`` and the thermostat's valve command,
+``vt_replica/valve.py``). The truth of the plant (a, b, emitter first moment) is recorded at the start and after each
+timed plant change (``truth_timeline``).
 """
 
 from __future__ import annotations
@@ -19,15 +23,18 @@ from .recorder import Recorder
 from .sensor import IndoorSensor, OutdoorReading
 from .spec import RunSpec
 from .thermal_plant import ThermalPlant
-from .timed_events import QUEUE_MARK, SERVICE, SETPOINT, schedule_program_events
-from .vt_replica.cycle_scheduler import CycleScheduler
+from .timed_events import PLANT_CHANGE, QUEUE_MARK, SERVICE, SETPOINT, schedule_program_events
+from .vt_replica.cycle_scheduler import CycleScheduler, ValveCycleScheduler
 from .vt_replica.thermostat import VtThermostat
+from .vt_replica.valve import VALVE_LATER, ValveCommand
+
+ACTUATOR_KINDS = ("switch", "valve")
 
 
 class Simulation:
     def __init__(self, spec: RunSpec, adapter) -> None:
-        if spec.actuator.kind != "switch":
-            raise ValueError(f"actuator '{spec.actuator.kind}' is not supported yet")
+        if spec.actuator.kind not in ACTUATOR_KINDS:
+            raise ValueError(f"actuator '{spec.actuator.kind}' is not supported (known: {list(ACTUATOR_KINDS)})")
         self.spec = spec
         self.adapter = adapter
         self.clock = SimClock()
@@ -45,6 +52,8 @@ class Simulation:
         self.after_event_hooks: list = []
         self.thermostat: VtThermostat | None = None
         self.scheduler: CycleScheduler | None = None
+        self.valve: ValveCommand | None = None
+        self.truth_timeline: list[list[float]] = []    # [t s, a, b, emitter first moment s]
 
     # -- plant -----------------------------------------------------------------------------------------------------
     def advance_plant(self, t: float) -> None:
@@ -58,7 +67,11 @@ class Simulation:
             mid = plant.t + dt / 2.0
             plant.step(dt, self.outdoor(mid), self.gains(mid))
             plant.t = seg_end
-        self.recorder.plant_point(plant.t, plant.air, self.thermostat.target, command * (plant.t - t0), plant.switch_on)
+        self.recorder.plant_point(plant.t, plant.air, self.thermostat.target, command * (plant.t - t0), plant.heating)
+
+    def _note_truth(self, t: float) -> None:
+        a_true, b_true = self.plant.model_truth()
+        self.truth_timeline.append([float(t), float(a_true), float(b_true), float(self.plant.response_first_moment_s)])
 
     # -- run -------------------------------------------------------------------------------------------------------
     def run(self) -> dict:
@@ -81,13 +94,26 @@ class Simulation:
         initial = spec.setpoint.initial_c
         self.plant.init_steady(initial, self.outdoor(0.0), self.gains(0.0))
         self.plant.switch_on = False
+        self._note_truth(0.0)
         handler = self.handler = self.adapter.create_handler(self, spec)
         heat, cool, off = handler.hvac_modes
         thermostat = self.thermostat = VtThermostat(
             self, self.sensor, self.outdoor_reading, heat if spec.sign > 0 else cool, off)
         thermostat.target = initial
         thermostat.handler = handler
-        scheduler = self.scheduler = CycleScheduler(self, spec.actuator.cycle_min, off)
+        if spec.actuator.kind == "valve":
+            self.plant.valve_frac = 0.0
+            valve = self.valve = ValveCommand(self, spec.actuator.valve_min_change_percent,
+                                              spec.actuator.valve_min_period_min)
+            valve.calculate = thermostat.valve_calculate
+            valve.on_percent = lambda: handler.runtime.on_percent
+            valve.hvac_mode = lambda: thermostat.hvac_mode
+            valve.hvac_off = off
+            thermostat.valve = valve
+            scheduler = self.scheduler = ValveCycleScheduler(self, spec.actuator.cycle_min, off, valve)
+            valve.scheduler = scheduler
+        else:
+            scheduler = self.scheduler = CycleScheduler(self, spec.actuator.cycle_min, off)
         thermostat.scheduler = scheduler
         handler.attach(thermostat, scheduler)
         self._after_event()
@@ -135,6 +161,11 @@ class Simulation:
                 thermostat.set_target(data)
             elif kind == SERVICE:
                 handler.call_service(*data)
+            elif kind == VALVE_LATER:
+                self.valve.on_recalculate_later(data)
+            elif kind == PLANT_CHANGE:
+                self.plant.change(**data)
+                self._note_truth(t)
             elif kind == QUEUE_MARK:
                 pass
             else:  # pragma: no cover
@@ -149,6 +180,7 @@ class Simulation:
             "spec": asdict(spec),
             "truth": {"a": float(a_true), "b": float(b_true),
                       "emitter_first_moment_s": self.plant.response_first_moment_s},
+            "truth_timeline": self.truth_timeline,
             "setpoint_changes": [[0.0, float(spec.setpoint.initial_c)]] + [[float(t), float(v)] for t, v in spec.setpoint.changes],
             "sampling_phase_s": self.sensor.sampling_phase_s,
             "codes": self.recorder.codes,

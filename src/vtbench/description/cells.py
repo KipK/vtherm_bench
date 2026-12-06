@@ -53,9 +53,23 @@ def _sensor(name: str) -> SensorSpec:
 
 def _actuator(name: str) -> ActuatorSpec:
     e = catalog.entry("actuators", name)
-    if e["kind"] != "switch":
-        raise DescriptionError(f"actuator {name}: only the switch actuator is supported so far")
-    return ActuatorSpec(kind="switch", cycle_min=float(e["cycle_min"]))
+    kind = e["kind"]
+    if kind == "switch":
+        if "valve_min_change_percent" in e or "valve_min_period_min" in e:
+            raise DescriptionError(f"actuator {name}: the valve settings belong to a valve actuator")
+        return ActuatorSpec(kind="switch", cycle_min=float(e["cycle_min"]))
+    if kind == "valve":
+        return ActuatorSpec(kind="valve", cycle_min=float(e["cycle_min"]),
+                            valve_min_change_percent=float(e.get("valve_min_change_percent", 0.0)),
+                            valve_min_period_min=int(e.get("valve_min_period_min", 0)))
+    raise DescriptionError(f"actuator {name}: kind switch or valve")
+
+
+def _outdoor(program: dict) -> OutdoorProgram:
+    if "constant_c" in program:
+        return OutdoorProgram(kind="constant", constant_c=float(program["constant_c"]))
+    return OutdoorProgram(kind="steps",
+                          steps=tuple((float(x["from_h"]) * HOUR_S, float(x["c"])) for x in program["steps"]))
 
 
 def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
@@ -78,7 +92,7 @@ def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
         arm=arm, cell=cell_name, seed=int(seed), duration_s=duration_s, mode=cell.mode,
         room=_room(cell.plant), emitter=_emitter(cell.emitter), sensor=_sensor(cell.sensor),
         actuator=_actuator(cell.actuator),
-        outdoor=OutdoorProgram(kind="constant", constant_c=float(cell.outdoor["constant_c"])),
+        outdoor=_outdoor(cell.outdoor),
         setpoint=setpoint,
         start=StartSpec(learning_start=str(cell.start.get("learning_start", "bootstrap"))),
         streams=streams,
@@ -86,6 +100,7 @@ def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
         algorithm_options=merge_options(description.algorithm_options, description.arms[arm].options, cell.options,
                                         where=f"arm {arm}, cell {cell_name}"),
         events=tuple((float(h) * HOUR_S, service, dict(data)) for h, service, data in cell.events),
+        plant_changes=tuple((float(h) * HOUR_S, dict(factors)) for h, factors in cell.plant_changes),
         handler=description.handler,
         start_local=description.start_local,
         # No timed event restarts Home Assistant yet (restart events come with the benches that need them): nothing
