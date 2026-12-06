@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69"]
+requires = ["setuptools>=77"]   # SPDX licence expression (PEP 639)
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "vtbench"
 version = "0.1.0"
 description = "Closed-loop simulation bench for Versatile Thermostat proportional algorithms"
 requires-python = ">=3.13"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = ["numpy", "pyyaml"]
 
 [project.scripts]

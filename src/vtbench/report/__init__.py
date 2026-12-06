@@ -7,12 +7,16 @@ Layout of the report folder (``<bench>/report/`` for the lot, ``<bench>/report_p
     data/manifest.js                 window.VTBENCH_MANIFEST = {...}: bench, runs and their state, metric values,
                                      progress, provisional rule table, final evaluation when present
     data/<arm>__<cell>__seed_<n>.js  chart data of one finished run (window.VTBENCH_RUN_DATA[...] = {...})
+    report.html                      the same page in one self-contained file: CSS, uPlot, page code, manifest and
+                                     every run's data inline (for viewers that cannot load relative files, such as
+                                     an editor preview writing the HTML text into a frame); a snapshot, rewritten
+                                     with the manifest
 
 Python writes data only; the page draws the charts. Data files are ``.js`` scripts assigning to a global, because a
 page opened from the disk cannot ``fetch`` local JSON. Every file is written atomically (temporary file, rename), so
 the page never reads half a file. During a lot the orchestrator calls :meth:`ReportBuilder.on_event` after each
 progress event: a finished run writes its data file, then the manifest is rewritten; the page reloads the manifest
-on a timer while the lot runs. ``vtbench report`` rebuilds the same folder from the run folders and
+on a timer while the lot runs (``report.html`` is rewritten at the same time). ``vtbench report`` rebuilds the same folder from the run folders and
 ``progress.jsonl`` (no simulation).
 
 The provisional rule table uses the evaluator's own rule code (``evaluation.rules``) on the metric values of the runs
@@ -25,6 +29,7 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +48,7 @@ UPLOT_FILES = ("uPlot.iife.min.js", "uPlot.min.css", "LICENSE")
 STATIC_FILES = ("report.js", "report.css")
 LOT_REPORT, PILOT_REPORT = "report", "report_pilot"
 MANIFEST_NAME = "manifest.js"
+STANDALONE_NAME = "report.html"
 MANIFEST_GLOBAL, RUN_GLOBAL = "VTBENCH_MANIFEST", "VTBENCH_RUN_DATA"
 RECORD_FILE, TRACE_FILE, METRICS_FILE, ERROR_FILE = "record.json", "trace.npz", "metrics.json", "error.json"
 PROGRESS_FILE = "progress.jsonl"
@@ -141,6 +147,7 @@ class ReportBuilder:
         self.spec = parse_evaluation(description)
         self.charts = charts_for(description.algorithm)
         self.runs: dict[str, dict] = {}
+        self._data_text: dict[str, str] = {}      # data file name -> script text written in this session
         for arm, cell, seed in self.keys:
             rid = f"{arm}/{cell}/seed_{seed}"
             self.runs[rid] = {"id": rid, "arm": arm, "cell": cell, "seed": seed, "status": "pending",
@@ -190,7 +197,9 @@ class ReportBuilder:
             # the bench's reference values of the cell (references.json) as record paths ``bench_references.*``
             record = {**record, "bench_references": self.spec.references.get(run["cell"], {})}
             data = run_chart_data(record, arrays, self.charts, buckets=self.buckets)
-            write_text_atomic(target, js_assignment(RUN_GLOBAL, data, key=rid))
+            text = js_assignment(RUN_GLOBAL, data, key=rid)
+            write_text_atomic(target, text)
+            self._data_text[name] = text
         metrics, metrics_eval = None, None
         if (folder / METRICS_FILE).is_file():
             try:
@@ -387,9 +396,62 @@ class ReportBuilder:
         }
 
     def write_manifest(self) -> Path:
+        """Write ``data/manifest.js``, then the self-contained ``report.html`` with the same manifest."""
         path = self.out_dir / "data" / MANIFEST_NAME
-        write_text_atomic(path, js_assignment(MANIFEST_GLOBAL, self.manifest()))
+        manifest_text = js_assignment(MANIFEST_GLOBAL, self.manifest())
+        write_text_atomic(path, manifest_text)
+        self.write_standalone(manifest_text)
         return path
+
+    def _run_data_text(self, name: str) -> str | None:
+        text = self._data_text.get(name)
+        if text is None:
+            try:
+                text = (self.out_dir / "data" / name).read_text(encoding="utf-8")
+            except OSError:
+                return None
+            self._data_text[name] = text
+        return text
+
+    def write_standalone(self, manifest_text: str) -> Path:
+        """``report.html``: the page with its CSS, uPlot, page code, the manifest and the data of every finished run
+        inline, so that it renders from its text alone (no relative file is loaded)."""
+        data = [self._run_data_text(r["data"]) for r in self.runs.values() if r["status"] == "done" and r["data"]]
+        scripts = ["window.VTBENCH_EMBEDDED = true;\n", manifest_text] + [t for t in data if t is not None]
+        html = standalone_html("".join(scripts))
+        path = self.out_dir / STANDALONE_NAME
+        write_text_atomic(path, html)
+        return path
+
+
+def _inline_script(text: str) -> str:
+    # ``</script`` or ``<!--`` inside a script element would end or alter it; ``<\/`` and ``<\!`` mean the same in
+    # the JavaScript strings where they can appear (JSON data, minified code).
+    text = re.sub(r"</(script)", r"<\\/\1", text, flags=re.IGNORECASE).replace("<!--", "<\\!--")
+    return f"<script>\n{text}</script>"
+
+
+def standalone_html(data_scripts: str) -> str:
+    """The page of ``static/index.html`` with every asset inline and ``data_scripts`` before the page code."""
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    replacements = {
+        '<link rel="stylesheet" href="assets/uPlot.min.css">':
+            "<style>\n" + (UPLOT_DIR / "uPlot.min.css").read_text(encoding="utf-8") + "</style>",
+        '<link rel="stylesheet" href="assets/report.css">':
+            "<style>\n" + (STATIC_DIR / "report.css").read_text(encoding="utf-8") + "</style>",
+        '<script src="assets/uPlot.iife.min.js"></script>':
+            "<!-- uPlot 1.6.32 (vendored), its licence:\n" + (UPLOT_DIR / "LICENSE").read_text(encoding="utf-8")
+            + "-->\n"
+            + _inline_script((UPLOT_DIR / "uPlot.iife.min.js").read_text(encoding="utf-8")),
+        '<script src="assets/report.js"></script>':
+            _inline_script(data_scripts) + "\n"
+            + _inline_script((STATIC_DIR / "report.js").read_text(encoding="utf-8")),
+    }
+    for old, new in replacements.items():
+        if page.count(old) != 1:
+            raise ValueError(f"report page template: {old!r} not found once")
+        page = page.replace(old, new)
+    return page
 
 
 def lot_report(description: BenchDescription, runs_dir: Path, freeze: dict | None, *,
@@ -414,3 +476,40 @@ def build_report(builder: ReportBuilder) -> Path:
     builder.scan(force=True)
     builder.write_manifest()
     return builder.out_dir / "index.html"
+
+
+def report_server(folder: Path, *, port: int, host: str = "127.0.0.1"):
+    """An HTTP server (standard library) on a report folder; port 0 picks a free port."""
+    import functools
+    import http.server
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def end_headers(self) -> None:
+            self.send_header("Cache-Control", "no-store")     # the data files change while a lot runs
+            super().end_headers()
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002  quiet: one line per request is noise
+            pass
+
+    return http.server.ThreadingHTTPServer((host, port), functools.partial(Handler, directory=str(folder)))
+
+
+def serve_report(folder: Path, *, port: int, host: str = "127.0.0.1", report=print) -> int:
+    """Serve a report folder over HTTP in the foreground until interrupted. The multi-file page then loads its data
+    by URL and reloads it while a lot runs, in any browser (an editor's built-in browser, or a host browser through a
+    forwarded port). Nothing is rebuilt: the lot, ``pilot`` or ``vtbench report`` write the folder. Exit code 0 on
+    interruption, 2 when the folder holds no page."""
+    folder = Path(folder)
+    if not (folder / "index.html").is_file():
+        report(f"error: no report page in {folder}: run the lot, the pilot or vtbench report first")
+        return 2
+    server = report_server(folder, port=port, host=host)
+    report(f"serving {folder} on http://{host}:{server.server_address[1]}/ (Ctrl-C to stop)")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    report("stopped")
+    return 0

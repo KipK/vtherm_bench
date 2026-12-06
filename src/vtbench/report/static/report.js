@@ -1,10 +1,13 @@
 /* vtbench report page: reads data/manifest.js and data/<run>.js (scripts assigning to globals, so that the page
    works from the disk without a server), draws with uPlot (vendored). While the lot runs, the manifest is loaded
-   again every few seconds. */
+   again every few seconds.
+   Self-contained file (report.html, window.VTBENCH_EMBEDDED): the manifest and every run's data are inline
+   scripts; the page loads nothing and never reloads (a snapshot: reopen the file to see newer runs). */
 (function () {
   "use strict";
 
   var RELOAD_MS = 10000;
+  var EMBEDDED = !!window.VTBENCH_EMBEDDED;
   var LIVE_STATES = { "not started": true, "running": true, "running or interrupted": true };
   var S = {
     manifest: null, stamp: null, loading: {}, failedData: {},
@@ -80,6 +83,12 @@
 
   // -- manifest ------------------------------------------------------------------------------------------------
   function reload() {
+    if (EMBEDDED) {
+      S.manifest = window.VTBENCH_MANIFEST || null;
+      if (S.manifest) renderAll();
+      else $("progress-body").innerHTML = '<span class="empty">This file holds no report data.</span>';
+      return;
+    }
     loadScript("data/manifest.js", function () {
       var m = window.VTBENCH_MANIFEST;
       if (!m) return;
@@ -97,6 +106,7 @@
   }
   function schedule() {
     clearTimeout(S.timer);
+    if (EMBEDDED) return;
     var live = !S.manifest || LIVE_STATES[S.manifest.progress.state];
     if (live) S.timer = setTimeout(reload, RELOAD_MS);
   }
@@ -119,7 +129,8 @@
   // -- progress ------------------------------------------------------------------------------------------------
   function renderProgress() {
     var p = S.manifest.progress, c = p.counts, total = p.total || 1;
-    var now = Date.now();
+    // a snapshot (self-contained file) is shown as it was when written
+    var now = EMBEDDED && S.manifest.generated_at ? Date.parse(S.manifest.generated_at) : Date.now();
     var started = p.started_at ? Date.parse(p.started_at) : null;
     var updated = p.updated_at ? Date.parse(p.updated_at) : null;
     var elapsed = p.wall_s != null && !LIVE_STATES[p.state] ? p.wall_s : started ? (now - started) / 1000 : null;
@@ -140,7 +151,9 @@
       (p.jobs ? "; " + p.jobs + " workers" : "") +
       (p.started_at ? "; started " + esc(p.started_at.replace("T", " ")) : "") +
       (p.finished_at ? ", ended " + esc(p.finished_at.replace("T", " ")) : "") +
-      (LIVE_STATES[p.state] ? "; this page reloads its data every " + RELOAD_MS / 1000 + " s" : "") + "</p>";
+      (LIVE_STATES[p.state] ? (EMBEDDED ? "; snapshot written " + esc(S.manifest.generated_at.replace("T", " ")) +
+        ": reopen this file to see newer runs" : "; this page reloads its data every " + RELOAD_MS / 1000 + " s") :
+        "") + "</p>";
     if (p.stopped) html += '<p>' + badge("stopped", "critical") + " " + esc(p.stopped) + "</p>";
     var running = runsOf(function (r) { return r.status === "running"; });
     if (running.length) {
@@ -406,6 +419,7 @@
     var store = window.VTBENCH_RUN_DATA || {};
     var missing = runs.filter(function (r) { return r.data && !store[r.id] && !S.failedData[r.id]; });
     missing.forEach(function (r) {
+      if (EMBEDDED) { S.failedData[r.id] = true; return; }     // every run's data is inline: none to load
       if (S.loading[r.id]) return;
       S.loading[r.id] = true;
       loadScript("data/" + r.data, function () { delete S.loading[r.id]; drawRuns(); },
@@ -556,7 +570,7 @@
     }, 150);
   });
   setInterval(function () {
-    if (S.manifest && LIVE_STATES[S.manifest.progress.state]) renderProgress();
+    if (S.manifest && !EMBEDDED && LIVE_STATES[S.manifest.progress.state]) renderProgress();
   }, 1000);
 
   reload();

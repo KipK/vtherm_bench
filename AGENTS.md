@@ -9,9 +9,9 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
 
 ## Setup
 
-- Venv: `/home/vscode/.venvs/vtbench` (Python 3.14, exact package set of `environment/requirements-frozen.txt`,
-  installed with `--no-deps`; the tool is `pip install -e .`). Run `~/.venvs/vtbench/bin/vtbench <command> ...` or
-  `~/.venvs/vtbench/bin/python -m vtbench.cli ...`. Do not install or upgrade packages: the environment is part of the
+- Venv: `<venv>` below, a Python 3.14 venv set up from `environment/requirements-frozen.txt` (exact package set,
+  installed with `--no-deps`; the tool is `pip install -e .`, see README "Install"). Run `<venv>/bin/vtbench <command> ...`
+  or `<venv>/bin/python -m vtbench.cli ...`. Do not install or upgrade packages: the environment is part of the
   freeze.
 - Machine config `~/.config/vtbench/config.yaml` (or the path in `VTBENCH_CONFIG`, or the global flag
   `vtbench --config FILE <command>`, placed BEFORE the command):
@@ -47,8 +47,8 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
    Then `vtbench freeze <bench>`: writes `freeze.json` next to `bench.yaml`. The freeze id names the lot folder.
 6. `vtbench lot <bench> [--jobs N]`: the whole lot. Heavy and long (see Rules). A 288 h run takes 65-85 s (legacy
    handler) to 10 min (product handler with the room model jobs); 16 such runs took 7-8 min with the legacy handler.
-   It prints the path of the live report `<bench>/report/index.html`: give it to the owner, who opens it in a
-   browser and follows the lot (the page reloads its data every 10 s while the lot runs).
+   It prints the path of the live report `<bench>/report/index.html`: give it to the owner, who follows the lot in a
+   browser (the page reloads its data every 10 s while the lot runs; section "Report", viewing).
 7. `vtbench eval <bench>`: `results/eval.json` and `results/eval.md` in the bench folder. Read `eval.md`. Then
    `vtbench report <bench>` so that the page shows the final verdict (it shows a provisional rule table until then).
 8. `vtbench clean <bench>`: delete run data when done (keeps the current lot; `--all`: everything).
@@ -83,7 +83,7 @@ All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run d
 | `freeze` | `--check` | write `<bench>/freeze.json` (`freeze_id`, `evaluation_id`, hashes), or compare only |
 | `pilot` | `--jobs N` (3), `--min-free-mb M` (1500) | the `pilot` section into `<cache>/runs/<bench>/pilot/` (arms x seeds x cells, `duration_h` of the pilot or of the bench); no freeze needed; live report in `<bench>/report_pilot/` |
 | `lot` | `--jobs N` (3), `--min-free-mb M` (1500) | every arm x seed x cell into `<cache>/runs/<bench>/<freeze id>/`, plus `progress.jsonl`, `lot.json`, `logs/`; live report in `<bench>/report/`. Stops (exit 1) when the machine's available memory falls under M MB (0: no limit): rerun with fewer `--jobs`, it resumes |
-| `report` | `--pilot`, `--runs DIR`, `--out DIR` | rebuild the HTML report from the run data, no simulation: the lot of the recorded freeze (`<bench>/report/`), the pilot (`<bench>/report_pilot/`) or another runs folder (`DIR/report`). Shows the final verdict when `results/eval.json` belongs to the same freeze |
+| `report` | `--pilot`, `--runs DIR`, `--out DIR`, `--serve`, `--port P` (8765) | rebuild the HTML report from the run data, no simulation: the lot of the recorded freeze (`<bench>/report/`), the pilot (`<bench>/report_pilot/`) or another runs folder (`DIR/report`). Shows the final verdict when `results/eval.json` belongs to the same freeze. `--serve`: no rebuild; serve that folder on `http://127.0.0.1:P/` in the foreground until Ctrl-C (exit 2 when it holds no page) |
 | `eval` | `--runs DIR` (other runs folder), `--out DIR` (default `<bench>/results`), `--recompute` (all metrics again from the traces), `--no-freeze-check` | `eval.json`, `eval.md`; prints runs, failed, missing, validity, precondition, verdicts. Exit 0 whatever the verdict |
 | `reference` | `--cell C` (repeatable, default all), `--arm A` (default the reference arm), `--seeds N ...` (default the bench's), `--jobs N` (2), `--min-free-mb M` (1500) | vt_tpi: the Kint references of each cell (short runs, cached in `<cache>/references/<study key>/`) into `<bench>/references.json`; prints the values per cell. Refreeze afterwards (evaluation part). Exit 1 when the search fails |
 | `clean` | `--all` | remove the pilot and the lots of other freezes; `--all` the current lot too. Without a `freeze.json` it refuses (exit 1) unless `--all` |
@@ -314,9 +314,18 @@ A static page that opens from the disk (`file://`, any browser; no server, no ne
 - Folder: `index.html`, `assets/` (page code and uPlot), `data/manifest.js` (`window.VTBENCH_MANIFEST`: bench,
   runs and their state, metric values, progress, provisional rules, final evaluation) and
   `data/<arm>__<cell>__seed_<n>.js` (one per finished run, about 50 KB for 288 h). Scripts assigning to a global,
-  because a page opened from the disk cannot `fetch` JSON; every file is written atomically.
-- Live: `lot`/`pilot` install the page first, then rewrite the manifest after every progress event (a finished run
-  first gets its data file). The page reloads the manifest every 10 s while the lot runs and stops after its end.
+  because a page opened from the disk cannot `fetch` JSON; every file is written atomically. Plus `report.html`: the
+  same page in ONE self-contained file (CSS, uPlot with its licence, page code, manifest and every run's data inline;
+  0.9 MB for the 16 runs of `slow_room_b_episode_cut`), a snapshot that loads nothing and never reloads.
+- Live: `lot`/`pilot` install the page first, then rewrite the manifest and `report.html` after every progress event
+  (a finished run first gets its data file). `index.html` reloads the manifest every 10 s while the lot runs and
+  stops after its end.
+- Viewing: a browser opening `index.html` from the disk (`file://`) follows the lot. An editor preview that writes
+  the HTML text into a frame (VS Code "HTML Preview") cannot load the relative `assets/` and `data/` files: open
+  `report.html` there, and reopen it to refresh (it re-renders only on a save in the editor, never on a file written
+  by the lot). Live view in the editor's built-in browser (VS Code Simple Browser) or a host browser through the
+  forwarded port: `vtbench report <bench> --serve` (add `--pilot` for the pilot), then open `http://127.0.0.1:8765/`;
+  a foreground command for the owner's terminal, never detached by an agent.
   Progress shows done / failed / running / waiting runs, elapsed time and an estimate of the time left. A failure of
   the report prints a warning and never stops the lot.
 - Content: progress; setup (question, arms, cells); verdict from `results/eval.json` when it belongs to the same
@@ -349,7 +358,8 @@ A static page that opens from the disk (`file://`, any browser; no server, no ne
 - Privacy: no personal names, no room nicknames, no Home Assistant entity ids or real device names in the tool, its
   catalog, benches that may be committed, docs or commit messages. Catalog names describe physics.
 - Commits are allowed in this repository (a hook pushes). Never commit `<cache>` data. Run the tests once after a
-  change to the tool: `~/.venvs/vtbench/bin/python -m pytest -q` (about 25 s).
+  change to the tool: `<venv>/bin/python -m pytest -q` (about 25 s).
+- The repository is public: no machine-specific paths either (write `<venv>`, `<cache>`, `/path/to/...`).
 
 ## Common errors
 

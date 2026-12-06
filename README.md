@@ -17,9 +17,9 @@ The simulation imports the arm trees, so the venv must match the environment of 
 `environment/requirements-frozen.txt` is that exact package set; install it without dependency resolution:
 
 ```sh
-python3.14 -m venv ~/.venvs/vtbench
-~/.venvs/vtbench/bin/pip install --no-deps -r environment/requirements-frozen.txt
-~/.venvs/vtbench/bin/pip install --no-deps -e .
+python3.14 -m venv ~/.venvs/vtbench          # <venv>: any folder
+<venv>/bin/pip install --no-deps -r environment/requirements-frozen.txt
+<venv>/bin/pip install --no-deps -e .
 ```
 
 Machine configuration (outside the repository), `~/.config/vtbench/config.yaml` or the path in `VTBENCH_CONFIG`:
@@ -42,8 +42,9 @@ vtbench freeze <bench>          # record freeze.json; --check compares a fresh c
 vtbench lot <bench> [--jobs 3]  # run the frozen lot (refuses on a freeze mismatch, checks again after; resumes);
                                 # live HTML report in <bench>/report/; stops under --min-free-mb of free memory
 vtbench eval <bench>            # evaluate the lot: results/eval.json and results/eval.md in the bench folder
-vtbench report <bench> [--pilot | --runs DIR] [--out DIR]
-                                # rebuild the HTML report from the run data (no simulation)
+vtbench report <bench> [--pilot | --runs DIR] [--out DIR] [--serve [--port 8765]]
+                                # rebuild the HTML report from the run data (no simulation); --serve: serve the
+                                # report folder over HTTP on this machine instead (foreground, Ctrl-C to stop)
 vtbench reference <bench> [--cell C] [--jobs 2]
                                 # measure the reference values of the cells (vt_tpi: Kint references) by short
                                 # simulations into <bench>/references.json (part of the evaluation freeze)
@@ -78,7 +79,9 @@ Report: `vtbench lot` and `vtbench pilot` write a static HTML page in the bench 
 reloads its data every 10 s): progress and time left, setup, verdict (final from `results/eval.json`, else a
 provisional rule table), the spread of each metric value over the seeds per arm, and the charts of every run with the
 arms overlaid. Python writes only data (`data/manifest.js`, one `data/<run>.js` per finished run); the page draws with
-uPlot. Details: `AGENTS.md`, section "Report".
+uPlot. The same page is also written as one self-contained file, `report.html` (every asset and run inline, a
+snapshot), for viewers that cannot load relative files, such as an editor preview; `vtbench report <bench> --serve`
+serves the folder on `http://127.0.0.1:8765/` for a live view in any browser. Details: `AGENTS.md`, section "Report".
 
 How an arm is driven (description field `handler`): `product` (default) creates the arm's own plugin handler with
 its `vtherm_api` factory and drives it through the plugin contract with a simulated VT thermostat runtime and Home
@@ -110,4 +113,9 @@ instant they come after the setpoint changes and before the sensor sample.
   charts of each algorithm (`channels.py`), the page (`static/`), uPlot vendored (`vendor/uplot/`, MIT, `SOURCE.txt`).
 - `docs/legacy_names.md`: codes of the old bench chain and their names here.
 
-Tests: `~/.venvs/vtbench/bin/python -m pytest -q`.
+Tests: `<venv>/bin/python -m pytest -q`.
+
+## License
+
+Apache License 2.0 (`LICENSE`). The vendored uPlot keeps its MIT licence beside its files
+(`src/vtbench/report/vendor/uplot/LICENSE`).

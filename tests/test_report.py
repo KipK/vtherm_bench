@@ -15,8 +15,8 @@ import pytest
 
 from vtbench.description import load_description
 from vtbench.report import (
-    MANIFEST_GLOBAL, RUN_GLOBAL, UPLOT_DIR, ReportBuilder, build_report, data_file_name, js_assignment,
-    write_text_atomic,
+    MANIFEST_GLOBAL, RUN_GLOBAL, STANDALONE_NAME, UPLOT_DIR, ReportBuilder, build_report, data_file_name,
+    js_assignment, report_server, write_text_atomic,
 )
 from vtbench.report.channels import charts_for, value_unit
 from vtbench.report.data import (
@@ -179,3 +179,64 @@ def test_rebuild_from_run_folders_and_page_smoke(tmp_path):
         "console.log('ok');\n")
     done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
+
+
+def _built_report(tmp_path, question: str = "Does the variant do as well?") -> tuple[Path, ReportBuilder]:
+    folder = tmp_path / "bench"
+    folder.mkdir()
+    (folder / "bench.yaml").write_text(BENCH.replace("Does the variant do as well?", json.dumps(question)))
+    description = load_description(folder)
+    lot = tmp_path / "lot"
+    _fake_run(lot / "base/room/seed_1", "base", 1, rms=0.10)
+    _fake_run(lot / "variant/room/seed_1", "variant", 1, rms=0.30)
+    builder = ReportBuilder(description, lot, folder / "report", source="lot", keys=description.run_keys(),
+                            seeds=[1, 2], cells=["room"], duration_h=2, freeze={"freeze_id": "f1",
+                                                                                 "evaluation_id": "e1"})
+    build_report(builder)
+    return folder / "report", builder
+
+
+def test_self_contained_report_loads_nothing_and_holds_every_run(tmp_path):
+    # a data value holding a closing script tag cannot end its script element
+    report_dir, builder = _built_report(tmp_path, question="is </script> harmless?")
+    html = (report_dir / STANDALONE_NAME).read_text(encoding="utf-8")
+    # no relative file: every asset and data file is inline
+    assert not re.search(r"""(src|href)\s*=\s*["'](?!#)""", html)
+    scripts = re.findall(r"<script>\n(.*?)</script>", html, flags=re.S)
+    assert len(scripts) == 3                      # uPlot, data, page code
+    assert "Copyright" in html                    # uPlot's licence travels with its code
+    data = scripts[1]
+    assert data.startswith("window.VTBENCH_EMBEDDED = true;")
+    assert data.count(f"window.{RUN_GLOBAL}[") == 2
+    assert "is <\\/script> harmless?" in html
+    if NODE is None:
+        pytest.skip("node is not installed")
+    data = re.findall(r"<script>\n(.*?)</script>", html, flags=re.S)[1]
+    script = ("global.window = {};\n" + data + "\n"
+              "const m = window.VTBENCH_MANIFEST;\n"
+              "if (!window.VTBENCH_EMBEDDED || m.bench.question !== 'is </script> harmless?') process.exit(3);\n"
+              "if (Object.keys(window.VTBENCH_RUN_DATA).sort().join() !== 'base/room/seed_1,variant/room/seed_1')"
+              " process.exit(4);\n"
+              "console.log('ok');\n")
+    done = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
+
+
+def test_serve_gives_the_report_folder_without_cache(tmp_path):
+    import threading
+    import urllib.request
+
+    report_dir, _ = _built_report(tmp_path)
+    server = report_server(report_dir, port=0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{server.server_address[1]}/"
+        with urllib.request.urlopen(base + "data/manifest.js", timeout=10) as reply:
+            assert reply.headers["Cache-Control"] == "no-store"
+            assert reply.read().startswith(b"window.VTBENCH_MANIFEST = ")
+        with urllib.request.urlopen(base, timeout=10) as reply:
+            assert b"assets/report.js" in reply.read()
+    finally:
+        server.shutdown()
+        server.server_close()

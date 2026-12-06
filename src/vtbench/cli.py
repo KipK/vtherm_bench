@@ -22,6 +22,7 @@ DEFAULT_MIN_FREE_MB = 1500
 DEFAULT_REFERENCE_JOBS = 2   # worker processes of the reference runs (short runs; leaves memory to the editor)
 DEV_RUNS = "unfrozen"      # runs folder of the single runs made outside a frozen lot
 PILOT_RUNS = "pilot"       # runs folder of the pilot (outside the frozen lot)
+DEFAULT_REPORT_PORT = 8765  # port of ``report --serve``
 
 
 def _print(message: str) -> None:
@@ -209,8 +210,8 @@ def _print_memory(result) -> None:
 
 def cmd_report(args) -> int:
     """Rebuild the HTML report from the run folders (no simulation): the lot of the recorded freeze, the pilot, or
-    the runs of ``--runs``."""
-    from .report import ReportBuilder, build_report, lot_report, pilot_report
+    the runs of ``--runs``. ``--serve``: serve that report folder over HTTP on this machine instead (no rebuild)."""
+    from .report import ReportBuilder, build_report, lot_report, pilot_report, serve_report
 
     description = load_description(args.bench)
     config = load_config(args.config)
@@ -228,6 +229,8 @@ def cmd_report(args) -> int:
                              out_dir=args.out)
     else:
         raise DescriptionError("no freeze recorded: give --pilot or --runs DIR")
+    if args.serve:
+        return serve_report(builder.out_dir, port=args.port, report=_print)
     page = build_report(builder)
     counts = builder.manifest()["progress"]["counts"]
     _print(f"report of {builder.runs_dir}: {counts['done']} runs done, {counts['failed']} failed, "
@@ -379,6 +382,11 @@ def build_parser() -> argparse.ArgumentParser:
     rep.add_argument("--pilot", action="store_true", help="the pilot runs (report_pilot/ of the bench)")
     rep.add_argument("--runs", type=Path, default=None, help="another runs folder (report in <runs>/report)")
     rep.add_argument("--out", type=Path, default=None, help="report folder (default: report/ of the bench)")
+    rep.add_argument("--serve", action="store_true",
+                     help="serve the report folder on http://127.0.0.1:PORT/ until interrupted (no rebuild; the live "
+                          "page follows a running lot)")
+    rep.add_argument("--port", type=int, default=DEFAULT_REPORT_PORT,
+                     help=f"port of --serve (default {DEFAULT_REPORT_PORT})")
     ev = bench_command("eval", cmd_eval, "evaluate the lot into results/eval.json and eval.md")
     ev.add_argument("--runs", type=Path, default=None, help="runs folder (default: the lot of the recorded freeze)")
     ev.add_argument("--out", type=Path, default=None, help="output folder (default: results/ of the bench)")
