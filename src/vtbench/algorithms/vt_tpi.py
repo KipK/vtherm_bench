@@ -21,7 +21,10 @@ Services of the timed events: ``start_auto_tpi_learning`` (data ``reinitialise``
 
 Probes (read only): one row per calculation (applied and learned coefficients, counters, session state), one row per
 cycle end after the learning callbacks (learning status), the configuration entry writes, the service calls of the
-product, and reference coefficients of the plant (``docs/vt_tpi_adapter.md``).
+product, and reference coefficients of the plant (``docs/vt_tpi_adapter.md``). They read public names only: the
+handler's coefficient properties, the auto-TPI manager's public properties and its public ``state`` (the record VT
+publishes as the ``auto_tpi_learning`` attribute). The Kint window observer reads the manager's private window state
+(``_kint_window_start``, ``_current_temp_in``, ``_current_target_temp``): VT publishes no window event.
 
 Kint window observer (option ``kint_window_observer``, used by ``vtbench reference``): a second ``AutoTpiManager`` of the
 arm, in a learning session from the start of the run, fed with exactly the calls the thermostat's own manager receives
@@ -197,15 +200,16 @@ class VtTpiHandler(ProductHandlerDriver):
         return self.handler.auto_tpi_manager
 
     def _learned(self) -> tuple[float, float, float, float]:
-        """Learned Kint and Kext (user unit), Kint windows and Kext samples of the manager, for its current mode."""
+        """Learned Kint and Kext, Kint windows and Kext samples of the manager, for the thermostat's mode. The
+        simulated Home Assistant is metric (``SimUnits``): the manager's values are in the user unit."""
         m = self.manager
         if m is None:
             return (float("nan"),) * 4
-        st, unit = m.state, getattr(m, "_unit_factor", 1.0)
-        cool = getattr(m, "_current_hvac_mode", "heat") == "cool"
+        st = m.state
+        cool = self.spec.sign < 0
         kint = st.coeff_indoor_cool if cool else st.coeff_indoor_heat
         kext = st.coeff_outdoor_cool if cool else st.coeff_outdoor_heat
-        return _f(kint) / unit, _f(kext) / unit, _f(m.int_cycles), _f(m.ext_cycles)
+        return _f(kint), _f(kext), _f(m.int_cycles), _f(m.ext_cycles)
 
     def _install_probes(self, algo) -> None:
         self.recorder = recorder = self.sim.recorder
@@ -230,7 +234,7 @@ class VtTpiHandler(ProductHandlerDriver):
         kint_l, kext_l, windows, samples = self._learned()
         self.recorder.calc_row([
             float(sim.clock.t), float(sim.plant.air), _f(th.pub_value), _f(th.target), _f(th.ext_value),
-            _f(algo.on_percent), _f(algo.tpi_coef_int), _f(algo.tpi_coef_ext),
+            _f(algo.on_percent), _f(self.handler.tpi_coef_int), _f(self.handler.tpi_coef_ext),
             float(bool(m is not None and m.learning_active)), kint_l, kext_l, windows, samples,
             _f(m.state.total_cycles) if m is not None else float("nan"),
         ])
@@ -366,7 +370,7 @@ class VtTpiHandler(ProductHandlerDriver):
         writes = [u for u in self.hass.config_entries.updates]
         return {
             "final": {
-                "kint": _f(algo.tpi_coef_int), "kext": _f(algo.tpi_coef_ext),
+                "kint": _f(self.handler.tpi_coef_int), "kext": _f(self.handler.tpi_coef_ext),
                 "kint_learned": kint_l, "kext_learned": kext_l, "kint_windows": windows, "kext_samples": samples,
                 "learning_active": bool(m is not None and m.learning_active),
                 "status": None if m is None else str(m.state.last_learning_status),

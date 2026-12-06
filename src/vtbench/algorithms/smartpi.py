@@ -12,7 +12,10 @@ Two ways to drive an arm (``handler`` of the description):
   not make are listed in ``docs/smartpi_adapter.md``.
 
 Both modes record the same read-only probes: one row of named values per calculation, the b-window learning events,
-the estimator state at build and at the end, an hourly learning row.
+the estimator state at build and at the end, an hourly learning row. Probes read SmartPI's published diagnostics
+(the live tree its diagnostic sensor publishes, read by dashboards, schema pinned by SmartPI's tests) for every value
+published there; the values it does not publish are read from its objects through the internal probes declared in
+``INTERNAL_PROBES``, the only place of this module that names SmartPI's attributes for the probes.
 """
 
 from __future__ import annotations
@@ -66,15 +69,100 @@ def _f(x) -> float:
         return float("nan")
 
 
-def estimator_state(algo) -> dict:
-    """Size of the b history and the b-episode state of estimators that have one (absent: None or empty)."""
-    e = algo.est
+# -- published diagnostics ---------------------------------------------------------------------------------------------
+# Blocks of the published tree the probes read (``SmartPI.get_published_diagnostics()``). They are built with the
+# product's own block builders, these blocks only: on a 24 h product run of 0f91763 the whole tree after every
+# calculation cost 12 % of the run, these blocks 6 % (the whole tree adds the analysis, calibration and room model
+# blocks). Building them changes nothing in the run (checked: identical runs with and without).
+DIAGNOSTIC_BLOCKS = ("control", "power", "temperature", "model", "learning", "feedforward")
+
+
+class ProbeError(RuntimeError):
+    """A value the bench reads is missing from the arm (published diagnostics or internal probe)."""
+
+
+def published_diagnostics(algo) -> dict:
+    """The blocks ``DIAGNOSTIC_BLOCKS`` of the arm's published diagnostics, as its own builders make them."""
+    from custom_components.vtherm_smartpi.smartpi import diagnostics as dg
+
+    tau = algo.est.tau_reliability()
+    return {"control": dg._build_control(algo), "power": dg._build_power(algo),
+            "temperature": dg._build_temperature(algo), "model": dg._build_model(algo, tau),
+            "learning": dg._build_learning(algo, tau.reliable), "feedforward": dg._build_feedforward(algo)}
+
+
+def _published(tree: dict, path: str, arm: str):
+    """A value of the published tree (``block.key``); a missing key stops the run with the arm and the path."""
+    block, key = path.split(".", 1)
+    try:
+        return tree[block][key]
+    except KeyError:
+        raise ProbeError(f"arm {arm}: SmartPI's published diagnostics have no '{path}'") from None
+
+
+def _ratio(percent) -> float:
+    """A published percent value (rounded to 0.1 %) as the command ratio 0..1."""
+    return _f(percent) / 100.0
+
+
+# -- internal probes ---------------------------------------------------------------------------------------------------
+# The values SmartPI does not publish, by attribute path from the algorithm. ``required``: an arm without the
+# attribute stops the run (ProbeError naming the arm and the attribute); not required: the attribute of a b-episode
+# variant of the estimator, absent from the other arms (read as absent).
+INTERNAL_PROBES: dict[str, tuple[str, bool]] = {
+    # calculation row and summary
+    "deadband_c": ("deadband_c", True),                        # deadband width (in_core_band, settled metrics)
+    "a_history": ("est.a_meas_hist", True),                    # accepted a samples (summary)
+    "deadtime_heat_s": ("dt_est.deadtime_heat_s", True),       # published for the active mode only
+    "deadtime_cool_s": ("dt_est.deadtime_cool_s", True),
+    "deadtime_heat_reliable": ("dt_est.deadtime_heat_reliable", True),
+    "deadtime_cool_reliable": ("dt_est.deadtime_cool_reliable", True),
+    "response_lag_s": ("learn_win.response_lag.lag_s", False),  # trees with a response lag estimator
+    # b-window learning events (``est.learn`` wrapped): the b history, its accepted count and the passive cut
+    "learn": ("est.learn", True),
+    "b_history": ("est.b_meas_hist", True),
+    "b_ok_count": ("est.learn_ok_count_b", True),
+    "passive_cut": ("learn_win._steps._off_start", True),
+    # b-episode variants of the estimator (patched arms of the b-episode benches)
+    "b_variant": ("est.b_variant", False),
+    "b_variant_x": ("est.b_variant_x", False),
+    "b_windows_seen": ("est.b_win_seen", False),
+    "b_windows_dropped": ("est.b_win_dropped", False),
+    "b_held": ("est._ep_held", False),
+    "b_episode_log": ("est.b_episode_log", False),
+}
+_ABSENT = object()
+
+
+def internal(algo, name: str, arm: str, default: Any = None) -> Any:
+    """The internal probe ``name`` (``INTERNAL_PROBES``); an optional one the arm lacks gives ``default``."""
+    path, required = INTERNAL_PROBES[name]
+    value = algo
+    for attr in path.split("."):
+        value = getattr(value, attr, _ABSENT)
+        if value is _ABSENT:
+            if required:
+                raise ProbeError(f"arm {arm}: SmartPI has no '{path}' (internal probe '{name}')")
+            return default
+    return value
+
+
+def has_internal(algo, name: str) -> bool:
+    return internal(algo, name, "", _ABSENT) is not _ABSENT
+
+
+def estimator_state(algo, arm: str) -> dict:
+    """Size of the b history (published) and the b-episode state of estimators that have one (absent: None or
+    empty)."""
+    published = published_diagnostics(algo)
     return {
-        "b_history_len": len(e.b_meas_hist), "has_b_variant": hasattr(e, "b_variant"),
-        "b_variant": getattr(e, "b_variant", None), "b_variant_x": getattr(e, "b_variant_x", None),
-        "b_windows_seen": getattr(e, "b_win_seen", None), "b_windows_dropped": getattr(e, "b_win_dropped", None),
-        "b_held": len(getattr(e, "_ep_held", [])),
-        "b_episodes": [[float(k), int(v[0]), int(v[1])] for k, v in getattr(e, "b_episode_log", {}).items()],
+        "b_history_len": int(_published(published, "learning.emea_samples_b", arm)),
+        "has_b_variant": has_internal(algo, "b_variant"),
+        "b_variant": internal(algo, "b_variant", arm), "b_variant_x": internal(algo, "b_variant_x", arm),
+        "b_windows_seen": internal(algo, "b_windows_seen", arm),
+        "b_windows_dropped": internal(algo, "b_windows_dropped", arm),
+        "b_held": len(internal(algo, "b_held", arm, [])),
+        "b_episodes": [[float(k), int(v[0]), int(v[1])] for k, v in internal(algo, "b_episode_log", arm, {}).items()],
     }
 
 
@@ -88,8 +176,12 @@ class SmartPIProbes:
         """Probes on a freshly built SmartPI. ``record_calculations``: wrap ``calculate`` to record its row (product
         mode, where the handler calls it); the bench replica records the row itself."""
         self.recorder = recorder = self.sim.recorder
+        self._arm = arm = self.sim.spec.arm
+        for name, (path, required) in INTERNAL_PROBES.items():     # a missing required probe stops the run now
+            if required:
+                internal(algo, name, arm)
         recorder.set_calc_fields(CALC_FIELDS)
-        recorder.probes["estimator_state"] = {"build": estimator_state(algo)}
+        recorder.probes["estimator_state"] = {"build": estimator_state(algo, arm)}
         self._b_windows: list[list[float]] = []
         recorder.probes["b_window_fields"] = list(B_WINDOW_FIELDS)
         recorder.probes["b_windows"] = self._b_windows
@@ -107,24 +199,27 @@ class SmartPIProbes:
             algo.calculate = calculate
 
     def _wrap_learn_probe(self, algo) -> None:
-        """Read-only probe of the estimator's ``learn``: the b windows it added or dropped, with their timing."""
-        est, clock, rows = algo.est, self.sim.clock, self._b_windows
+        """Read-only probe of the estimator's ``learn`` (internal: SmartPI publishes no window event): the b windows
+        it added or dropped, with their timing."""
+        est, clock, rows, arm = algo.est, self.sim.clock, self._b_windows, self._arm
         inner_learn = est.learn
 
         def learn(*args, **kwargs):
-            n0, ok0, dropped0 = len(est.b_meas_hist), est.learn_ok_count_b, getattr(est, "b_win_dropped", 0)
+            history = internal(algo, "b_history", arm)
+            n0, ok0 = len(history), internal(algo, "b_ok_count", arm)
+            dropped0 = internal(algo, "b_windows_dropped", arm, 0)
             out = inner_learn(*args, **kwargs)
             u = args[1] if len(args) > 1 else kwargs.get("u")
             if u is not None and float(u) < B_WINDOW_U_MAX:
-                steps = getattr(getattr(algo, "learn_win", None), "_steps", None)
-                cut = getattr(steps, "_off_start", None)
+                cut = internal(algo, "passive_cut", arm)
                 mono = clock.monotonic()
                 pw = kwargs.get("power_window")
-                added = len(est.b_meas_hist) > n0 or est.learn_ok_count_b > ok0
-                dropped = getattr(est, "b_win_dropped", 0) > dropped0
+                history = internal(algo, "b_history", arm)
+                added = len(history) > n0 or internal(algo, "b_ok_count", arm) > ok0
+                dropped = internal(algo, "b_windows_dropped", arm, 0) > dropped0
                 if (added or dropped) and cut is not None:
                     rows.append([float(clock.t), float(mono - cut),
-                                 float(est.b_meas_hist[-1]) if (added and est.b_meas_hist) else float("nan"),
+                                 float(history[-1]) if (added and history) else float("nan"),
                                  float(pw[0] - cut) if pw else float("nan"), float(pw[1] - cut) if pw else float("nan"),
                                  1.0 if added else 0.0, float(cut)])
             return out
@@ -132,19 +227,36 @@ class SmartPIProbes:
         est.learn = learn
 
     def _calc_row(self) -> None:
-        sim, algo, th, rec = self.sim, self.algo, self.thermostat, self.recorder
-        ctl, est = algo.ctl, algo.est
+        sim, algo, th, rec, arm = self.sim, self.algo, self.thermostat, self.recorder, self._arm
+        d = published_diagnostics(algo)
+
+        def p(path: str):
+            return _published(d, path, arm)
+
         pub, target = th.pub_value, th.target
         rec.calc_row([
-            float(sim.clock.t), float(sim.plant.air), _f(pub), _f(target), _f(algo.Kp), _f(algo.Ki), _f(ctl.integral),
-            _f(ctl.u_ff), _f(algo.on_percent), rec.code("integral_mode", str(algo.last_i_mode)), _f(est.a), _f(est.b),
-            _f(getattr(ctl, "u_cmd", None)), _f(getattr(ctl, "u_p", None)), float(bool(algo.deadband_mgr.in_deadband)),
-            float(abs(_f(pub) - _f(target)) < float(algo.deadband_c)) if pub is not None else float("nan"),
-            float(th.hvac_mode != th.requested_mode), rec.code("integral_hold_source", str(ctl.last_integral_hold_source)),
-            rec.code("deadband_p_mode", str(ctl.deadband_p_mode)), float(len(est.b_meas_hist)),
-            float(getattr(est, "b_win_seen", -1)), float(getattr(est, "b_win_dropped", -1)),
-            float(len(getattr(est, "_ep_held", []))), float(est.learn_ok_count_b),
+            float(sim.clock.t), float(sim.plant.air), _f(pub), _f(target), _f(p("control.kp")), _f(p("control.ki")),
+            _f(p("temperature.integral_error")), _ratio(p("power.ff_percent")), _ratio(p("power.next_cycle_percent")),
+            rec.code("integral_mode", str(p("temperature.integral_mode"))), _f(p("model.a")), _f(p("model.b")),
+            _ratio(p("power.command_percent")), _ratio(p("power.p_percent")), float(bool(p("control.in_deadband"))),
+            float(abs(_f(pub) - _f(target)) < float(internal(algo, "deadband_c", arm))) if pub is not None
+            else float("nan"),
+            float(th.hvac_mode != th.requested_mode),
+            rec.code("integral_hold_source", str(p("temperature.integral_hold_source"))),
+            rec.code("deadband_p_mode", str(p("feedforward.deadband_p_mode"))), float(p("learning.emea_samples_b")),
+            float(internal(algo, "b_windows_seen", arm, -1)), float(internal(algo, "b_windows_dropped", arm, -1)),
+            float(len(internal(algo, "b_held", arm, []))), float(p("learning.accepted_updates_b")),
         ])
+
+    def _deadtimes(self, d: dict) -> tuple:
+        """Dead times and their reliability, heat then cool: published for the active mode, internal otherwise."""
+        model, algo, arm = d["model"], self.algo, self._arm
+        out = []
+        for slot in ("heat", "cool"):
+            for suffix in ("s", "reliable"):
+                key = f"deadtime_{slot}_{suffix}"
+                out.append(model[key] if key in model else internal(algo, key, arm))
+        return tuple(out)
 
     def after_control_step(self) -> None:
         """After each recalculation and each control (HVAC not off): the hourly learning row."""
@@ -152,15 +264,21 @@ class SmartPIProbes:
         if t < self._next_hour:
             return
         self._next_hour += HOUR_S
-        algo = self.algo
-        dt = algo.dt_est
-        self._hourly.append((round(t / HOUR_S, 3), algo.est.a, algo.est.b, dt.deadtime_heat_s, dt.deadtime_cool_s,
-                             dt.deadtime_heat_reliable, dt.deadtime_cool_reliable, str(algo.phase)))
+        d, arm = published_diagnostics(self.algo), self._arm
+        heat_s, heat_ok, cool_s, cool_ok = self._deadtimes(d)
+        self._hourly.append((round(t / HOUR_S, 3), _published(d, "model.a", arm), _published(d, "model.b", arm),
+                             heat_s, cool_s, heat_ok, cool_ok, str(_published(d, "control.phase", arm))))
 
     def summary(self, a_true: float, b_true: float) -> dict:
-        algo = self.algo
-        est, dt, lw = algo.est, algo.dt_est, algo.learn_win
-        self.recorder.probes["estimator_state"]["end"] = estimator_state(algo)
+        algo, arm = self.algo, self._arm
+        d = published_diagnostics(algo)
+
+        def p(path: str):
+            return _published(d, path, arm)
+
+        a, b = p("model.a"), p("model.b")
+        heat_s, _heat_ok, cool_s, _cool_ok = self._deadtimes(d)
+        self.recorder.probes["estimator_state"]["end"] = estimator_state(algo, arm)
         hourly = self._hourly
         stable = next((h for h in hourly if str(h[7]).endswith("STABLE")), None)
 
@@ -168,17 +286,17 @@ class SmartPIProbes:
             return None if x is None else x / truth - 1.0
 
         return {
-            "final": {"a": _f(est.a), "b": _f(est.b), "integral": _f(algo.ctl.integral),
-                      "kp": float(algo.Kp), "ki": float(algo.Ki)},
-            "rel_a": rel(est.a, a_true), "rel_b": rel(est.b, b_true),
-            "learn_ok_count_a": est.learn_ok_count_a, "learn_ok_count_b": est.learn_ok_count_b,
-            "deadtime_heat_s": dt.deadtime_heat_s, "deadtime_cool_s": dt.deadtime_cool_s,
-            "a_history_rel": [v / a_true - 1 for v in est.a_meas_hist],
+            "final": {"a": _f(a), "b": _f(b), "integral": _f(p("temperature.integral_error")),
+                      "kp": _f(p("control.kp")), "ki": _f(p("control.ki"))},
+            "rel_a": rel(a, a_true), "rel_b": rel(b, b_true),
+            "learn_ok_count_a": p("learning.accepted_updates_a"), "learn_ok_count_b": p("learning.accepted_updates_b"),
+            "deadtime_heat_s": heat_s, "deadtime_cool_s": cool_s,
+            "a_history_rel": [v / a_true - 1 for v in internal(algo, "a_history", arm)],
             "first_stable_h": None if stable is None else stable[0],
             "a_first_stable_rel": None if stable is None else stable[1] / a_true - 1,
             "last_hour_h": hourly[-1][0] if hourly else None,
-            "response_lag_s": lw.response_lag.lag_s if hasattr(lw, "response_lag") else None,
-            "deadband_c": float(algo.deadband_c),
+            "response_lag_s": internal(algo, "response_lag_s", arm),
+            "deadband_c": float(internal(algo, "deadband_c", arm)),
             "hourly_learning_fields": list(HOURLY_FIELDS),
             "hourly_learning": [list(h) for h in hourly],
         }

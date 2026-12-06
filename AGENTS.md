@@ -235,7 +235,10 @@ published, setpoint, kp, ki, integral, u_ff, on_percent, integral_mode, a, b, u_
 hvac_off, integral_hold_source, deadband_p_mode, b_history_len, b_windows_seen, b_windows_dropped, b_held,
 b_ok_count`), `state.*` (`guard_cut`, `deadband_integral`), `record.*` (run record paths) and `reference.*` (values of
 the bench's `references.json` for the run's cell). A channel that was not recorded is an error (`MissingChannel`),
-never a NaN.
+never a NaN. SmartPI's `calc.*` values come from its published diagnostics where it publishes them, as rounded there
+(`a`, `b`, `kp`, `ki`, `integral` to 6 decimals; `on_percent`, `u_ff`, `u_cmd`, `u_p` to 0.1 %); the others from
+the internal probes declared in `INTERNAL_PROBES` (`docs/smartpi_adapter.md`, "Probes"). A value missing from an arm
+stops the run with the arm and the key or attribute.
 
 | Metric | Values | Needs |
 |---|---|---|

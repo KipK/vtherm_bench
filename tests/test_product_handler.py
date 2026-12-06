@@ -96,3 +96,23 @@ def test_product_handler_runs_through_the_plugin_contract(arm, tmp_path):
     assert "vtherm_smartpi.vtbench" in runtime["storage_keys"]       # debounced state writes went through the store
     assert runtime["time_zone"] == "Etc/GMT+2"
     assert result["store_restored"]
+
+
+def test_smartpi_probes_fail_loudly_with_the_arm_and_the_missing_name():
+    from types import SimpleNamespace
+
+    from vtbench.algorithms.smartpi import ProbeError, _published, has_internal, internal
+
+    algo = SimpleNamespace(deadband_c=0.05, est=SimpleNamespace(b_meas_hist=[1.0], b_variant="CR"))
+    assert internal(algo, "deadband_c", "arm_a") == 0.05
+    assert internal(algo, "b_variant", "arm_a") == "CR" and has_internal(algo, "b_variant")
+    # an optional probe (b-episode variant) the arm lacks reads as absent
+    assert internal(algo, "b_windows_seen", "arm_a", -1) == -1 and not has_internal(algo, "b_held")
+    with pytest.raises(ProbeError, match=r"arm arm_a: SmartPI has no 'est\.a_meas_hist' \(internal probe 'a_history'\)"):
+        internal(algo, "a_history", "arm_a")
+    tree = {"model": {"a": 0.037}}
+    assert _published(tree, "model.a", "arm_a") == 0.037
+    with pytest.raises(ProbeError, match=r"arm arm_a: SmartPI's published diagnostics have no 'model\.b'"):
+        _published(tree, "model.b", "arm_a")
+    with pytest.raises(ProbeError, match="no 'power.next_cycle_percent'"):
+        _published(tree, "power.next_cycle_percent", "arm_a")

@@ -88,13 +88,36 @@ guard kick, `calculate` with `cycle_boundary` and the measurement id, then `star
 the PWM cycle force option (refused when enabled), the persistence. The on/off test reads the algorithm's
 `command_is_on_off` property; the product uses `learning_start.command_is_on_off(algo)`.
 
-## Probes (read only, both modes)
+## Probes (read only)
 
-- per calculation: `t, air, published, setpoint, kp, ki, integral, u_ff, on_percent, integral_mode, a, b, u_cmd, u_p,
-  in_deadband, in_core_band, hvac_off, integral_hold_source, deadband_p_mode, b_history_len, b_windows_seen,
-  b_windows_dropped, b_held, b_ok_count` (categorical values coded by first appearance). Product mode: a read-only
-  wrapper of the instance's `calculate` records the row; the replica records it itself;
-- `est.learn` wrapper: b windows added or dropped (time, time since the cut, sample, power window, added, cut);
-- estimator state at build and at the end; hourly learning row (a, b, dead times, phase) after controls;
-- product mode: `algorithm.runtime` in the record (task, executor job and store write counts, bus events, task
-  errors, store keys, time zone).
+Values come from SmartPI's published diagnostics wherever SmartPI publishes them: the live tree of its diagnostic
+sensor (`SmartPI.get_published_diagnostics()`), a public contract read by dashboards and pinned by SmartPI's tests.
+The adapter builds only the blocks it reads (`control`, `power`, `temperature`, `model`, `learning`, `feedforward`)
+with SmartPI's own block builders, after each calculation: the whole tree costs 12 % of a run, these blocks
+6 % (over the 5 % aimed at, kept: they are the values the metrics read; measured on a 24 h product run of `0f91763`); building them changes nothing in the run (checked:
+identical run with and without). A published key the arm lacks stops the run (`arm X: SmartPI's published
+diagnostics have no 'block.key'`). The tree rounds values: `a`, `b`, `kp`, `ki` and the integral to 6 decimals,
+the power chain to 0.1 % (`on_percent`, `u_ff`, `u_cmd`, `u_p` are the published percents / 100).
+
+- per calculation (`calc.*`): `t, air, published, setpoint, hvac_off` (simulation); `kp, ki` (`control`),
+  `integral, integral_mode, integral_hold_source` (`temperature`), `u_ff, on_percent, u_cmd, u_p` (`power`:
+  `ff_percent`, `next_cycle_percent`, `command_percent`, `p_percent`), `a, b` (`model`), `in_deadband` (`control`),
+  `deadband_p_mode` (`feedforward`), `b_history_len, b_ok_count` (`learning.emea_samples_b`,
+  `learning.accepted_updates_b`); internal: `in_core_band` (|published - setpoint| < the deadband), `b_windows_seen,
+  b_windows_dropped, b_held` (b-episode variants; -1 or 0 when the arm has none). Categorical values are coded by
+  first appearance. Product mode: a read-only wrapper of the instance's `calculate` records the row;
+- hourly learning row after controls: `a, b, phase` published, the dead time of the active mode published, of the
+  other mode internal;
+- `record.algorithm`: `final` (a, b, integral, kp, ki), `learn_ok_count_a/b`, dead times, `first_stable_h` (first
+  hourly row whose published phase is stable) from the published tree; `a_history_rel`, `response_lag_s`,
+  `deadband_c` internal;
+- `record.probes.b_windows`: the b windows added or dropped by the estimator's `learn` (time, time since the passive
+  cut, sample, power window, added, cut), internal: SmartPI publishes no window event;
+- `record.probes.estimator_state` at build and at the end: the b history size (published) and the state of a
+  b-episode variant (internal, absent from other arms);
+- product mode: `algorithm.runtime` (task, executor job and store write counts, bus events, task errors, store keys,
+  time zone).
+
+Internal probes (values SmartPI does not publish) are declared in one place, `INTERNAL_PROBES` of `smartpi.py`, by
+attribute path. A required one that the arm lacks stops the run when the handler is built (`arm X: SmartPI has no
+'path' (internal probe 'name')`); the attributes of b-episode variants are optional (absent from unpatched arms).

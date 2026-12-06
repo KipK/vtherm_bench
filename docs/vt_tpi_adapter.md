@@ -70,10 +70,17 @@ configured coefficients) and `stop_auto_tpi_learning`. Auto-TPI must be enabled 
 
 ## Probes
 
+Public names only: the handler's coefficient properties (`tpi_coef_int`, `tpi_coef_ext`: the coefficients applied,
+kept equal to the algorithm's by the handler), the auto-TPI manager's public properties (`learning_active`,
+`int_cycles`, `ext_cycles`, `closed_loop_time_min`) and its public `state` (the record VT publishes as the
+`auto_tpi_learning` attribute), read for the thermostat's mode; the simulated Home Assistant is metric, so the values
+are in the user unit. Only the Kint window observer reads private window state of its own manager
+(`_kint_window_start`, `_current_temp_in`, `_current_target_temp`): VT publishes no window event.
+
 - with `kint_window_observer: true` (reference runs): `record.probes.kint_windows` (one row per window the observer
   closed, fields in `kint_window_fields`) and `record.algorithm.kint_window_observer` (its session state, Kint, counts);
-- per calculation (`calc.*`): `t, air, published, setpoint, outdoor, on_percent, kint, kext` (applied by the
-  algorithm), `learning_active`, `kint_learned, kext_learned` (the manager's state for the current mode),
+- per calculation (`calc.*`): `t, air, published, setpoint, outdoor, on_percent, kint, kext` (applied:
+  the handler's properties), `learning_active`, `kint_learned, kext_learned` (the manager's state for the current mode),
   `kint_windows, kext_samples` (its counters), `total_cycles`;
 - `record.probes.cycle_ends`: after each cycle end, once the learning ran: time, realised power, session state,
   learned coefficients, counters, learning status (`cycle_end_fields`); `record.probes.service_calls`: the timed
