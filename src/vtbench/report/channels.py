@@ -60,7 +60,7 @@ ALGORITHM_CHARTS: dict[str, list[dict]] = {
                      "per_arm": True}],
          "references": [
              {"path": "bench_references.kint_fixed_point", "label": "fixed point of the learning (reference 1)"},
-             {"path": "bench_references.kint_best_regulation", "label": "best regulation (reference 2)",
+             {"path": "bench_references.kint_best_regulation", "label": "lateness plateau start (reference 2)",
               "dash": [3, 3]},
              {"path": "algorithm.reference.kint", "label": "analytic 1/(a T_cl)", "dash": [1, 4]}]},
     ],

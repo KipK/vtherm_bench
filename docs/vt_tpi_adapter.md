@@ -112,9 +112,13 @@ by the metrics as `reference.<name>`:
 - `kint_fixed_point` (reference 1, judges the learning): the Kint at which the median ratio of VT's Kint windows,
   as VT computes it (`target_rate / rate`), equals 1 on the simulated plant with that Kint held fixed.
 - `kint_best_regulation` (reference 2, judges the target closed-loop time): over a sweep of Kint (factors 0.354 to 4
-  of reference 1, extended by a factor sqrt(2) up to twice when the best is at an end), the Kint with the smallest
-  `comfort_grid_b.lateness_min` among those whose `overshoot` is at most 0.15 C, ties broken by `settled_regulation.rms`.
+  of reference 1), among the Kint whose `comfort_grid_b.overshoot` is at most 0.15 C, the minimal
+  `comfort_grid_b.lateness_min` is found (ties broken by `settled_regulation.rms`); reference 2 is the start of the
+  lateness plateau: the smallest of those Kint whose lateness is at most 1.10 times the minimal lateness. A higher
+  Kint gains little lateness beyond it for a stronger command. The grid is extended by a factor sqrt(2), up to twice,
+  upwards when the minimal lateness is at the top of the grid, downwards when the plateau start is at the bottom.
   `references.json` keeps the whole curve (lateness, overshoot, RMS, steady error, median window ratio per Kint).
+- `kint_min_lateness`: the Kint of the minimal lateness (the reference 2 of method version 1), reported.
 - `kint_analytic` (`1 / (a x T_cl)`) and `kint_analytic_window` (the same with the effective rate of the plant over
   the median window duration: air rise after a full-power step held that long, emitter delay and lags and heat to the
   mass included, divided by the duration; exact linear solution of the plant), reported only.

@@ -10,9 +10,12 @@ For a ``vt_tpi`` bench, per cell (``docs/vt_tpi_adapter.md``, section "Kint refe
   analytic value, steps of a factor ``expand`` until the median ratio changes side, then bisection on log Kint, then
   one run at the log-linear interpolation of the last bracket; ``max_evaluations`` Kint values at most.
 - ``kint_best_regulation`` (reference 2, judges the target closed-loop time): a sweep of Kint over ``factors`` of
-  reference 1, auto-TPI off, Kext at the plant's value; criterion of the comfort grid B: the smallest lateness after
-  the setpoint rises among the Kint whose overshoot is at most ``overshoot_max_c``, ties broken by the settled RMS.
-  When the best Kint is at an end of the grid, the grid is extended by one factor step (``extend`` times at most).
+  reference 1, auto-TPI off, Kext at the plant's value. Among the Kint whose overshoot after the setpoint rises is at
+  most ``overshoot_max_c`` (comfort grid B), the minimal lateness is found (its Kint: ``kint_min_lateness``,
+  reported); reference 2 is the start of the lateness plateau: the smallest of those Kint whose lateness is within
+  ``plateau_tolerance`` (relative) of the minimal lateness. Beyond the plateau start a higher Kint gains little
+  lateness for a stronger command. The grid is extended by one factor step (``extend`` times at most) upwards when
+  the minimal lateness is at the top of the grid, downwards when the plateau start is at the bottom.
 - ``kint_analytic``: ``1 / (a x T_cl)`` (the fixed point stated by the arm's rule for a first-order room), reported.
 - ``kint_analytic_window``: the same with the effective heating rate of the plant over the median window duration
   (air rise of the plant, emitter delay and lags and heat to the mass included, after a full-power step held that
@@ -58,7 +61,7 @@ REFERENCES_FILE = "references.json"
 REFERENCES_FORMAT = 1
 REFERENCE_CELL = "kint_reference"
 THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
-METHOD_VERSION = 1                # part of the study key: raise it when the search or the values change meaning
+METHOD_VERSION = 2                # part of the study key: raise it when the search or the values change meaning
 RUN_TIMEOUT_S = 1800.0            # a reference run (120 h, about 10 s) still running after this is recorded as failed
 TASK_FILE, RESULT_FILE, ERROR_FILE, LOG_FILE = "task.pickle", "result.json", "error.json", "run.log"
 
@@ -67,7 +70,7 @@ KINT_STUDY: dict[str, Any] = {
     "duration_h": 120.0,          # four morning rises (24, 48, 72, 96 h) of a day program starting at 06:00
     "fixed_point": {"expand": 2.0, "max_evaluations": 8},
     "best_regulation": {"factors": [0.354, 0.5, 0.707, 1.0, 1.414, 2.0, 2.828, 4.0], "extend": 2,
-                        "overshoot_max_c": 0.15},
+                        "overshoot_max_c": 0.15, "plateau_tolerance": 0.10},
     "comfort": {"from_h": 24.0, "burn_in_h": 24.0, "cut_state": None},
     "settled": {"from_h": 24.0, "deadband": 0.3, "stage_end": None, "integral_terms": False},
 }
@@ -366,37 +369,54 @@ def _fixed_point(evaluate: Callable[[list[float]], dict], k0: float, expand: flo
             "at_value": final["spread"], "points": points}
 
 
+def plateau_start(rows: list[dict], overshoot_max_c: float, tolerance: float) -> tuple[dict | None, dict | None]:
+    """(plateau start, minimal-lateness point) of a Kint curve: among the points whose overshoot is at most
+    ``overshoot_max_c``, the minimal lateness (ties: smallest rms), then the smallest Kint whose lateness is at most
+    ``(1 + tolerance)`` times that minimum."""
+    feasible = sorted((p for p in rows if p["lateness_min"] is not None
+                       and (p["overshoot"] is None or p["overshoot"] <= overshoot_max_c)), key=lambda p: p["kint"])
+    if not feasible:
+        return None, None
+    fastest = min(feasible, key=lambda p: (p["lateness_min"], p["rms"] if p["rms"] is not None else math.inf))
+    threshold = fastest["lateness_min"] * (1.0 + tolerance)
+    start = next(p for p in feasible if p["lateness_min"] <= threshold)
+    return start, fastest
+
+
 def _best_regulation(evaluate: Callable[[list[float]], dict], k_ref: float, settings: dict) -> dict:
     factors = sorted(float(f) for f in settings["factors"])
     limit = float(settings["overshoot_max_c"])
+    tolerance = float(settings["plateau_tolerance"])
     curve: dict[float, dict] = dict(evaluate([k_ref * f for f in factors]))
     extensions = 0
 
-    def best_of() -> tuple[float | None, list[dict]]:
+    def points() -> tuple[dict | None, dict | None, list[dict]]:
         rows = sorted(curve.values(), key=lambda p: p["kint"])
-        feasible = [p for p in rows if p["lateness_min"] is not None
-                    and (p["overshoot"] is None or p["overshoot"] <= limit)]
-        if not feasible:
-            return None, rows
-        top = min(feasible, key=lambda p: (p["lateness_min"], p["rms"] if p["rms"] is not None else math.inf))
-        return top["kint"], rows
+        start, fastest = plateau_start(rows, limit, tolerance)
+        return start, fastest, rows
 
-    best, rows = best_of()
+    start, fastest, rows = points()
     step = math.sqrt(2.0)
-    while best is not None and extensions < int(settings["extend"]):
+    while start is not None and extensions < int(settings["extend"]):
         ks = [p["kint"] for p in rows]
-        if best == max(ks):
+        if fastest["kint"] == max(ks):
             new = max(ks) * step
-        elif best == min(ks):
+        elif start["kint"] == min(ks):
             new = min(ks) / step
         else:
             break
         curve.update(evaluate([new]))
         extensions += 1
-        best, rows = best_of()
-    at_edge = best is not None and best in (min(p["kint"] for p in rows), max(p["kint"] for p in rows))
-    return {"value": best, "at_grid_end": at_edge, "extensions": extensions,
-            "criterion": f"smallest lateness_min with overshoot <= {limit} C, ties: smallest rms",
+        start, fastest, rows = points()
+    ends = (min(p["kint"] for p in rows), max(p["kint"] for p in rows))
+    return {"value": None if start is None else start["kint"],
+            "min_lateness_kint": None if fastest is None else fastest["kint"],
+            "min_lateness_min": None if fastest is None else fastest["lateness_min"],
+            "at_grid_end": start is not None and (start["kint"] == ends[0] or fastest["kint"] == ends[1]),
+            "extensions": extensions,
+            "criterion": (f"plateau start: smallest Kint with lateness_min within {tolerance:g} (relative) of the "
+                          f"minimal lateness_min, among the Kint with overshoot <= {limit} C (minimal lateness ties: "
+                          f"smallest rms)"),
             "curve": [{k: p[k] for k in ("kint", "factor", "lateness_min", "overshoot", "rms", "steady_error",
                                          "n_rises", "median_ratio", "n_windows")} for p in rows]}
 
@@ -465,7 +485,7 @@ def run_study(inputs: dict, base, pool: RunPool, report: Callable) -> dict:
     k_window = 1.0 / (rate * t_cl / 60.0) if rate else None
     return {
         "values": {"kint_fixed_point": fixed["value"], "kint_best_regulation": best["value"],
-                   "kint_analytic": k_analytic, "kint_analytic_window": k_window, "kext_plant": kext},
+                   "kint_min_lateness": best["min_lateness_kint"], "kint_analytic": k_analytic, "kint_analytic_window": k_window, "kext_plant": kext},
         "fixed_point": {**fixed, "points": [p["kint"] for p in fixed["points"]]},
         "best_regulation": best,
         "analytic": {"a_per_h": a_per_h, "closed_loop_time_min": t_cl, "window_min": window_min,
