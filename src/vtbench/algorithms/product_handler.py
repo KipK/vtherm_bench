@@ -50,7 +50,7 @@ def fixed_time_zone(start_local: str) -> str:
 
 
 class ProductHandlerDriver:
-    """Engine-facing handler of the product mode (same methods as a bench replica handler)."""
+    """Engine-facing handler: the methods the engine calls (``simulation/vt_replica/thermostat.py``)."""
 
     def __init__(self, sim: "Simulation", spec: "RunSpec", *, factory: Any, hvac_modes: tuple, name: str,
                  home_position: tuple[float, float] | None, entry_infos: dict, plugin_entries: list[SimConfigEntry],
@@ -119,9 +119,6 @@ class ProductHandlerDriver:
 
     def startup(self) -> None:
         run_coroutine(self.handler.async_startup())
-
-    def on_timer(self, t: float, data) -> None:  # pragma: no cover
-        raise RuntimeError("the product handler's timers are runtime timers")
 
     def call_service(self, service: str, data: dict) -> None:
         """A service call of a timed event (``services`` of the adapter)."""

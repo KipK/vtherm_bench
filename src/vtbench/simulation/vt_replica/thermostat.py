@@ -9,8 +9,8 @@
 - the VT periodic control timer (every cycle) calls ``control_heating(force=False)`` with its timestamp.
 
 The algorithm handler (``calculate`` for the positional recalculation, ``control_heating``, ``on_state_changed``,
-``startup``, its own timers) is given by the algorithm adapter: either the product's handler driven through the
-plugin contract (``vt_replica/runtime.py``), or a bench replica of it.
+``startup``) is given by the algorithm adapter: the product's handler driven through the plugin contract
+(``vt_replica/runtime.py``); its own timers run as runtime timers of the Home Assistant stand-ins.
 """
 
 from __future__ import annotations

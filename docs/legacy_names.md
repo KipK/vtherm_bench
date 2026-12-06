@@ -1,7 +1,9 @@
 # Old bench names
 
-For reading the results of the old bench chain (`bench_work/*/bench/`, `tools/bench_*.py`) only. The tool never uses
-these codes; a cell may carry an old random-stream key in its `legacy` block, to reproduce an old run bit for bit.
+For reading the results of the old bench chain only. The tool never uses these codes; a cell may carry an old
+random-stream key in its `legacy` block, so that its sensor noise is the noise of the old runs (with the bench replica
+of the old chain, since removed, the runs were reproduced bit for bit; with the product handler only the noise is
+shared).
 
 | Old code | Meaning | Tool name |
 |---|---|---|

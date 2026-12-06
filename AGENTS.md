@@ -45,8 +45,8 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
 5. vt_tpi benches that track Kint: `vtbench reference <bench>` (one background job, a few minutes): measures the Kint
    references of each cell by short simulations into `<bench>/references.json` (section "Reference values").
    Then `vtbench freeze <bench>`: writes `freeze.json` next to `bench.yaml`. The freeze id names the lot folder.
-6. `vtbench lot <bench> [--jobs N]`: the whole lot. Heavy and long (see Rules). A 288 h run takes 65-85 s (legacy
-   handler) to 10 min (product handler with the room model jobs); 16 such runs took 7-8 min with the legacy handler.
+6. `vtbench lot <bench> [--jobs N]`: the whole lot. Heavy and long (see Rules). A 288 h SmartPI run takes up to
+   about 10 min (arms that build the room model); a 240 h vt_tpi run about 10 s.
    It prints the path of the live report `<bench>/report/index.html`: give it to the owner, who follows the lot in a
    browser (the page reloads its data every 10 s while the lot runs; section "Report", viewing).
 7. `vtbench eval <bench>`: `results/eval.json` and `results/eval.md` in the bench folder. Read `eval.md`. Then
@@ -101,7 +101,8 @@ once (its output stream closes): the run is recorded as failed with `worker exit
 the remaining runs. Each finished run prints its worker's peak memory; the summary line
 gives the largest worker peak, all workers together and the lowest available memory of the machine.
 
-Sizing (8 GB machine, measured 2026-12-06 on the 16 runs of `slow_room_b_episode_cut`, 288 h, legacy handler):
+Sizing (8 GB machine, measured 2026-12-06 on the 16 runs of `slow_room_b_episode_cut`, 288 h, with the bench replica
+handler since removed: about 75 s of CPU per run):
 `--jobs 3` is the default and the right value. A worker's peak memory is about 300 MB after its first run; it then
 stays flat (the worker frees each run's objects before the next; before that fix it grew by 50-100 MB per 288 h run);
 a vt_tpi product worker stays near 220 MB on 240 h runs. With 4 workers each run took 149 s of CPU against 88-91 s with 3 workers in the same session (71-73 s on a
@@ -127,8 +128,8 @@ work. Top level:
 | `seeds` | yes* | list of integers (noise streams); the noise floor comes from the spread of the reference over seeds |
 | `duration_h` | yes* | simulated hours per run (positive number); 288 is the usual length |
 | `clock` | no | `{start_local: "HH:MM"}` wall clock at t = 0 (default `"06:00"`), quoted |
-| `handler` | no | `product` (default): the arm's own plugin handler through the `vtherm_api` contract; `legacy_bench_replica`: reproduces the old bench chain, only for bit-identical reruns of old results |
-| `algorithm_options` | no | smartpi: `name` (default `vtbench`), `home_position: [lat, lon]` (a valid position on the simulated calendar; the plant has no sun); `product`: `config: {plugin option: value}` (keys of the plugin's `DEFAULT_OPTIONS`, unknown keys are errors; the learning start is NOT set here but in the cell); `legacy_bench_replica`: `room_model` (default false). An option of the wrong mode is an error. vt_tpi: `name`, `config: {VT configuration key: value}` (values of the `CONF_*` constants of the arm's `const.py`; `tpi_coef_int`, `tpi_coef_ext` required; cycle and minimal delays belong to the actuator), `kint_window_observer`
+| `handler` | no | `product` (default and only mode): the arm's own plugin handler through the `vtherm_api` contract |
+| `algorithm_options` | no | smartpi: `name` (default `vtbench`), `home_position: [lat, lon]` (a valid position on the simulated calendar; the plant has no sun); `config: {plugin option: value}` (keys of the plugin's `DEFAULT_OPTIONS`, unknown keys are errors; the learning start is NOT set here but in the cell). vt_tpi: `name`, `config: {VT configuration key: value}` (values of the `CONF_*` constants of the arm's `const.py`; `tpi_coef_int`, `tpi_coef_ext` required; cycle and minimal delays belong to the actuator), `kint_window_observer`
 (default false; true: VT's Kint windows observed with Kint held, used by `vtbench reference`). Arms and cells may add their own `options` (below) |
 | `pilot` | no | `{cells: [...], seeds: [...], arms: [...] (default all), duration_h}` |
 | evaluation keys | no | `metrics`, `tables`, `rules`, `precondition`, `validity`, `reported_cells`, `evaluation` (below) |
@@ -146,7 +147,8 @@ Cell (the first six keys required): `plant`, `emitter`, `sensor`, `actuator` (ca
 (`{constant_c: number}`, the only program), `setpoint` (`{daily: [{at: "HH:MM", c: number}, ...]}`, quoted times,
 repeated every day), `mode` (`HEAT` default or `COOL`), `start` (`{learning_start: bootstrap}`, default `bootstrap`),
 `options` (algorithm options of this cell, e.g. a configured starting coefficient), `events` (timed service calls,
-below), `legacy` (`noise_stream_key`, `queue_marks_h`, `note`: only for reproducing the old chain), `note`.
+below), `legacy` (`noise_stream_key`, `queue_marks_h`, `note`: the sensor noise stream and queue marks of the old
+bench chain, to share its noise), `note`.
 
 Options of a run: `algorithm_options`, then the arm's `options` and the cell's `options` on top; `config` mappings are
 merged key by key; an option (or `config` key) set by both the arm and the cell is an error.
@@ -211,7 +213,7 @@ rules:
 evaluation: {max_violation_share: 0.10, undetermined: floor}
 ```
 
-A complete real bench (patched arms, tables, validity, precondition) is `slow_room_b_episode_cut` (legacy handler).
+A complete real bench (patched arms, tables, validity, precondition) is `slow_room_b_episode_cut`.
 A vt_tpi bench (arm and cell options, a timed service, coefficient metrics) is `auto_tpi_kext_start_weight`; the TPI
 probes, references and metric settings are in `docs/vt_tpi_adapter.md`.
 
@@ -385,7 +387,9 @@ A static page that opens from the disk (`file://`, any browser; no server, no ne
 | `bench metrics.py redefines library names` / `unknown metric 'X'` | function name typo, not defined in `metrics.py`, or a bench metric reusing a library name |
 | `value 'x.y' is not <metric instance>.<value name> of a declared metric` | the rule names a metric instance that is not in `metrics:` |
 | `run ...: channels not recorded: ...` (`MissingChannel`) | the arm/handler does not record the channel the metric needs: pick another metric or channel param |
-| `smartpi options [...] do not apply to the handler mode` / `unknown SmartPI plugin options` / `learning start is set by the cell` | option of the other handler mode, not a plugin option key, or a learning start given outside the cell |
+| `smartpi options [...] are unknown` / `unknown SmartPI plugin options` / `learning start is set by the cell` | not an option of the adapter (`name`, `home_position`, `config`), not a plugin option key, or a learning start given outside the cell |
+| `the smartpi adapter has only the handler mode 'product'` | the description names another `handler` (the old `legacy_bench_replica` was removed): delete the key |
+| `arm X: SmartPI's published diagnostics have no 'block.key'` / `arm X: SmartPI has no 'path' (internal probe 'name')` | the arm's SmartPI lacks a value the probes read (an older or newer tree): adapt `smartpi.py` (`INTERNAL_PROBES` or the published keys), never default it silently |
 | `unknown VT configuration keys [...] for this arm` / `... are set by the cell's actuator` / `... are required` | vt_tpi `config`: a key this VT tree does not have (an option newer than the arm), a cycle or minimal delay key, or a missing `tpi_coef_int`/`tpi_coef_ext`; seen at the first run (pilot), not at `validate` |
 | `option 'x' is set by both the arm and the cell` | the same option in an arm's and a cell's `options`: keep it in one place |
 | `channel 'reference.kint_fixed_point' is not recorded (no reference value for this cell: run vtbench reference ...)` | a vt_tpi bench tracks Kint without `references.json`: run `vtbench reference <bench>`, then refreeze |

@@ -92,5 +92,6 @@ seeds present, and validity, precondition and bench tables are not computed. The
 
 ## Acceptance
 
-`bench_work/slow_room_b_episode_cut` reproduces the evaluation of the old bench it was ported from: every value of
-the old `eval.json` is equal, bit for bit, to its counterpart in the new one.
+The bench `slow_room_b_episode_cut` reproduced the evaluation of the old bench it was ported from, on runs of the
+bench replica of the old chain (since removed): every value of the old `eval.json` was equal, bit for bit, to its
+counterpart in the new one. The bench now drives its arms through the product handler.

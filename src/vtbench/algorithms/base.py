@@ -1,10 +1,9 @@
 """Algorithm adapters: what the bench needs to know about each algorithm under test.
 
-The simulation core drives any algorithm through Versatile Thermostat: by default the arm's own plugin handler,
-created by its ``vtherm_api`` factory and called through the plugin contract (``product_handler.py``); a bench may name
-a replica handler of the adapter instead (``handler`` of the description). An adapter adds what is specific to one
-algorithm: its factory and configuration, which packages must come from the arm tree, which internal values are
-recorded, and which services the timed events may call.
+The simulation core drives any algorithm through Versatile Thermostat: the arm's own handler, created by its
+``vtherm_api`` factory (or as VT builds it) and called through the plugin contract (``product_handler.py``). An
+adapter adds what is specific to one algorithm: its factory and configuration, which packages must come from the arm
+tree, which internal values are recorded, and which services the timed events may call.
 """
 
 from __future__ import annotations

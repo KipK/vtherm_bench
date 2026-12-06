@@ -16,8 +16,7 @@ import yaml
 DESCRIPTION_FILE_NAME = "bench.yaml"
 BENCH_METRICS_FILE_NAME = "metrics.py"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
-# How the arms are driven: the product's own handler through the plugin contract, unless the bench names a replica
-# of its algorithm adapter (``legacy_bench_replica`` for the old bench chain).
+# How the arms are driven: the product's own handler through the plugin contract (the only mode of the adapters).
 DEFAULT_HANDLER = "product"
 # Top-level keys read by the evaluation (``vtbench.evaluation.spec``): they never change a run, so they are hashed
 # apart from the run inputs in the freeze (a rule changed after a lot needs a refreeze, not new runs).

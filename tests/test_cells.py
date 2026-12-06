@@ -63,7 +63,7 @@ def test_unknown_cell_key_is_refused(tmp_path):
                                                          "    outdoor: {constant_c: 10.0}\n    sun: none\n")))
 
 
-def test_handler_mode_defaults_to_product_and_options_follow_the_mode(tmp_path):
+def test_handler_mode_is_product_and_options_are_checked(tmp_path):
     from vtbench.algorithms import get_adapter
 
     d = load_description(_write(tmp_path, BENCH))
@@ -72,10 +72,8 @@ def test_handler_mode_defaults_to_product_and_options_follow_the_mode(tmp_path):
     assert adapter.options({"config": {"smart_pi_deadband": 0.1}}, "product")["config"] == {"smart_pi_deadband": 0.1}
     with pytest.raises(ValueError):
         adapter.options({"room_model": True}, "product")
-    with pytest.raises(ValueError):
+    # the bench replica of the old bench chain is gone: a description naming it fails at its first options check
+    with pytest.raises(ValueError, match="only the handler mode 'product'"):
         adapter.options({"config": {}}, "legacy_bench_replica")
     with pytest.raises(ValueError):
         adapter.options({}, "unknown_mode")
-    d = load_description(_write(tmp_path, BENCH.replace("algorithm: smartpi\n",
-                                                        "algorithm: smartpi\nhandler: legacy_bench_replica\n")))
-    assert run_spec(d, "current", "slow_room_outdoor_2c", 1).handler == "legacy_bench_replica"

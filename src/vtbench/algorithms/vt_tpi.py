@@ -359,7 +359,7 @@ class VtTpiHandler(ProductHandlerDriver):
         return {"start_h": start, "end_h": end}
 
     def summary(self, a_true: float, b_true: float) -> dict:
-        algo, m = self.algo, self.manager
+        m = self.manager
         kint_l, kext_l, windows, samples = self._learned()
         t_cl_min = float(m.closed_loop_time_min) if m is not None and hasattr(m, "closed_loop_time_min") else None
         a_per_h = abs(float(a_true)) * 60.0

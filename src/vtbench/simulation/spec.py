@@ -117,8 +117,7 @@ class RunSpec:
     algorithm_options: dict[str, Any] = field(default_factory=dict)
     # Timed service calls of the algorithm: (time s, service name, data), sorted by time.
     events: tuple[tuple[float, str, dict], ...] = ()
-    # How the algorithm is driven: "product" (the arm's own handler through the plugin contract) or a bench replica
-    # named by the adapter (for example "legacy_bench_replica").
+    # How the algorithm is driven: "product" (the arm's own handler through the plugin contract; the only mode).
     handler: str = "product"
     start_local: str = "06:00"                  # local clock time at t = 0
     # Home Assistant store stand-in: materialise each write (call the data function, JSON round trip) only when a

@@ -65,8 +65,7 @@ The commands run in the foreground; a lot is meant to run as a background task o
 (`trace.npz`, `record.json`, `metrics.json`, or `error.json` for a failed run), with `progress.jsonl` (append-only
 events), `lot.json` (summary) and the worker logs beside. A run already recorded under the current freeze id is
 skipped, so an interrupted lot resumes where it stopped. The pilot goes to `<cache>/runs/<bench>/pilot/`.
-A run of 288 simulated hours takes about 85 s (legacy bench replica) to 10 min (product handler with the room model
-identification jobs).
+A run of 288 simulated hours takes up to about 10 min (SmartPI arms that run the room model identification jobs).
 
 The freeze has two parts (`freeze.json`): the run inputs (description without its evaluation sections, arm files,
 snapshots, catalog entries, simulation code (not the command line, the run orchestration in `runner/` nor the
@@ -84,10 +83,9 @@ uPlot. The same page is also written as one self-contained file, `report.html` (
 snapshot), for viewers that cannot load relative files, such as an editor preview; `vtbench report <bench> --serve`
 serves the folder on `http://127.0.0.1:8765/` for a live view in any browser. Details: `AGENTS.md`, section "Report".
 
-How an arm is driven (description field `handler`): `product` (default) creates the arm's own plugin handler with
-its `vtherm_api` factory and drives it through the plugin contract with a simulated VT thermostat runtime and Home
-Assistant stand-ins; `legacy_bench_replica` reproduces the old bench chain (SmartPI built by the bench, handler
-replica). What is product code and what is simulated: `docs/smartpi_adapter.md`.
+How an arm is driven: the tool creates the arm's own plugin handler with its `vtherm_api` factory and drives it
+through the plugin contract with a simulated VT thermostat runtime and Home Assistant stand-ins (description field
+`handler`: `product`, the only mode). What is product code and what is simulated: `docs/smartpi_adapter.md`.
 
 `algorithm: vt_tpi` drives VT's own `TPIHandler` (TPI algorithm and auto-TPI learning manager) of the arm's
 `custom_components/versatile_thermostat` the same way, with the configuration given as VT configuration keys:

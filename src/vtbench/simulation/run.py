@@ -123,8 +123,6 @@ class Simulation:
             self.clock.t = t
             if kind == "sensor":
                 thermostat.on_sensor(t)
-            elif kind == "algorithm_timer":
-                handler.on_timer(t, data)
             elif kind == RUNTIME_TIMER:
                 data.fire()
             elif kind == "vt_cycle_timer":
