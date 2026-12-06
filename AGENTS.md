@@ -436,7 +436,7 @@ A static page that opens from the disk (`file://`, any browser; no server, no ne
 - Privacy: no personal names, no room nicknames, no Home Assistant entity ids or real device names in the tool, its
   catalog, benches that may be committed, docs or commit messages. Catalog names describe physics.
 - Commits are allowed in this repository (a hook pushes). Never commit `<cache>` data. Run the tests once after a
-  change to the tool: `<venv>/bin/python -m pytest -q` (about 25 s).
+  change to the tool: `<venv>/bin/python -m pytest -q` (about 1-2 min).
 - The repository is public: no machine-specific paths either (write `<venv>`, `<cache>`, `/path/to/...`).
 
 ## Common errors
