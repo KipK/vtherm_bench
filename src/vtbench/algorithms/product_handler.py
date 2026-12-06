@@ -65,7 +65,8 @@ class ProductHandlerDriver:
         self._module_prefixes = module_prefixes
         self._on_algorithm = on_algorithm
         lat, lon = (None, None) if home_position is None else (float(home_position[0]), float(home_position[1]))
-        self.hass = SimHass(sim, SimConfig(latitude=lat, longitude=lon, time_zone=fixed_time_zone(spec.start_local)))
+        self.hass = SimHass(sim, SimConfig(latitude=lat, longitude=lon, time_zone=fixed_time_zone(spec.start_local)),
+                            materialise_store_writes=spec.materialise_store_writes)
         for entry in plugin_entries:
             self.hass.config_entries.add(entry)
         self._patches = None

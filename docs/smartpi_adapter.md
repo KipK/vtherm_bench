@@ -47,7 +47,11 @@ cycle) -> `async_control_heating(timestamp)`; setpoint change -> `update_states`
 - `time.time` / `time.monotonic` and `homeassistant.util.dt.now` / `utcnow` follow the simulated clock;
   `datetime.now()` does not (SmartPI uses it only for diagnostic dates).
 - Store: in memory, with the JSON round trip of the file store and Home Assistant's debounce of delayed writes. A
-  delayed write fires before any other event of the same instant and does not advance the plant.
+  delayed write fires before any other event of the same instant and does not advance the plant. In a run
+  without a restart event (none exists yet) nothing reads a store back: a write keeps its timing and is counted, but
+  the data function is not called and there is no JSON round trip (a load after such a write fails loudly). Checked
+  on a 24 h run of `cd8df41`: traces and record bitwise equal to the run with materialised writes
+  (`vtbench run --materialise-store-writes`), 7.3 s against 9.6 s.
 
 ### Timing of tasks and executor jobs
 

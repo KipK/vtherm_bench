@@ -86,4 +86,7 @@ def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
         algorithm_options=dict(description.algorithm_options),
         handler=description.handler,
         start_local=description.start_local,
+        # No timed event restarts Home Assistant yet (restart events come with the benches that need them): nothing
+        # reads a store back during a run, so its writes are counted, not materialised.
+        materialise_store_writes=False,
     )

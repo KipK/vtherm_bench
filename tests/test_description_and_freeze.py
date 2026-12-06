@@ -65,3 +65,30 @@ def test_freeze_round_trip_and_detection(bench, source_repo, tmp_path):
     changed = check_freeze(load_description(bench), trees)
     assert not changed.ok
     assert any(d.startswith("description_sha256") for d in changed.differences)
+
+
+def test_freeze_id_follows_the_run_inputs_only(bench, source_repo, tmp_path):
+    config = MachineConfig(repositories={"demo": source_repo["repo"]}, cache_dir=tmp_path / "cache")
+    description = load_description(bench)
+    trees = prepare_bench_trees(description, config)
+    path, fid = write_freeze(description, trees)
+    import json
+    eid = json.loads(path.read_text())["evaluation_id"]
+
+    # the question and the evaluation sections change neither the run inputs nor (for the question) the evaluation
+    (bench / "bench.yaml").write_text(BENCH_YAML.replace("does the patch", "does a patch")
+                                      + "evaluation: {undetermined: none}\n")
+    check = check_freeze(load_description(bench), trees)
+    assert not check.ok and check.current_id == fid and check.current_evaluation_id != eid
+    _, fid2 = write_freeze(load_description(bench), trees)
+    stored = json.loads(path.read_text())
+    assert fid2 == fid and stored["evaluation_changes"][-1]["from"] == eid
+
+    # a bench metrics.py belongs to the evaluation part
+    (bench / "metrics.py").write_text("X = 1\n")
+    check = check_freeze(load_description(bench), trees)
+    assert check.current_id == fid and any("metrics.py" in d for d in check.differences)
+
+    # an arm change is a run input
+    (bench / "bench.yaml").write_text(BENCH_YAML.replace("current: {ref: main}", "current: {ref: main, note: x}"))
+    assert check_freeze(load_description(bench), trees).current_id != fid

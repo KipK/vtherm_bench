@@ -170,3 +170,41 @@ def diff_run(old_summary: Path, new_dir: Path) -> DiffResult:
     if not bad:
         res.ok(f"summary: identical ({len(SUMMARY_PATHS) + len(states)} values)")
     return res
+
+
+# Record values that differ between two executions of the same run without any effect on it.
+RUN_DIFF_IGNORED = ("cpu_s", "wall_s", "freeze_id", "arm_snapshot", "imports")
+
+
+def diff_runs(a_dir: Path, b_dir: Path, ignored: tuple[str, ...] = RUN_DIFF_IGNORED) -> DiffResult:
+    """Bitwise comparison of two runs of this tool: every array of ``trace.npz`` and every record value but the
+    timings and the provenance fields (``ignored``)."""
+    res = DiffResult()
+    with np.load(a_dir / "trace.npz") as za, np.load(b_dir / "trace.npz") as zb:
+        names = sorted(set(za.files) | set(zb.files))
+        for name in names:
+            if name not in za.files or name not in zb.files:
+                res.fail(f"array {name}: only in {'the first' if name in za.files else 'the second'} run")
+                continue
+            a, b = za[name], zb[name]
+            if a.shape != b.shape or a.dtype != b.dtype:
+                res.fail(f"array {name}: shape/dtype {a.shape} {a.dtype} != {b.shape} {b.dtype}")
+                continue
+            eq = _bits_equal(a, b) if a.dtype.kind == "f" else (a == b)
+            if not np.all(eq):
+                flat = np.argmin(eq.reshape(-1)) if eq.ndim else 0
+                res.fail(f"array {name}: first difference at flat index {int(flat)} "
+                         f"({int((~eq).sum())} elements differ)")
+        if res.identical:
+            res.ok(f"arrays: identical ({len(names)} arrays)")
+    ra = json.loads((a_dir / "record.json").read_text(encoding="utf-8"))
+    rb = json.loads((b_dir / "record.json").read_text(encoding="utf-8"))
+    for key in ignored:
+        ra.pop(key, None)
+        rb.pop(key, None)
+    d = _first_json_difference(ra, rb, "record")
+    if d:
+        res.fail(f"record: {d}")
+    else:
+        res.ok("record: identical (timings and provenance ignored)")
+    return res

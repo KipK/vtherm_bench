@@ -13,9 +13,11 @@ from .arms import SnapshotError, check_bench_isolation, prepare_bench_trees
 from .catalog import CatalogError
 from .config import ConfigError, load_config
 from .description import DescriptionError, load_description
-from .freeze import check_freeze, write_freeze
+from .freeze import check_freeze, read_freeze, write_freeze
+from .metrics import MissingChannel
 
 DEV_RUNS = "unfrozen"      # runs folder of the single runs made outside a frozen lot
+PILOT_RUNS = "pilot"       # runs folder of the pilot (outside the frozen lot)
 
 
 def _print(message: str) -> None:
@@ -24,14 +26,17 @@ def _print(message: str) -> None:
 
 def cmd_validate(args) -> int:
     from .algorithms import get_adapter
+    from .evaluation import parse_evaluation
 
     description = load_description(args.bench)
     try:
         get_adapter(description.algorithm).options(description.algorithm_options, description.handler)
     except ValueError as err:
         raise DescriptionError(str(err)) from err
+    spec = parse_evaluation(description)
     _print(f"{description.name}: valid ({len(description.arms)} arms, reference {description.reference_arm}, "
-           f"algorithm {description.algorithm}, handler {description.handler})")
+           f"algorithm {description.algorithm}, handler {description.handler}; {len(description.run_keys())} runs "
+           f"in the lot; {len(spec.metrics)} metrics, {len(spec.rules)} rules)")
     return 0
 
 
@@ -80,10 +85,141 @@ def cmd_run(args) -> int:
     config = load_config(args.config)
     trees = prepare_bench_trees(description, config)
     spec = run_spec(description, args.arm, args.cell, args.seed, args.hours)
+    if args.materialise_store_writes:
+        import dataclasses
+
+        spec = dataclasses.replace(spec, materialise_store_writes=True)
     out = args.out or (config.runs_dir / description.name / DEV_RUNS / spec.arm / spec.cell / f"seed_{spec.seed}")
     use_import_path(trees.sys_path_for(args.arm))
-    record = execute_run(spec, get_adapter(description.algorithm), out)
+    record, _arrays = execute_run(spec, get_adapter(description.algorithm), out)
     _print(f"{spec.run_id}: {record['n_calc']} calculations, {record['wall_s']} s -> {out}")
+    return 0
+
+
+def _lot_dir(config, description, freeze_id: str) -> Path:
+    return config.runs_dir / description.name / freeze_id
+
+
+def cmd_pilot(args) -> int:
+    """The pilot set of the description, outside the frozen lot (always run again)."""
+    from .evaluation.spec import parse_evaluation
+    from .runner import RunKey, run_set
+
+    description = load_description(args.bench)
+    if description.pilot is None:
+        raise DescriptionError("the description has no pilot section")
+    parse_evaluation(description)
+    config = load_config(args.config)
+    trees = prepare_bench_trees(description, config)
+    p = description.pilot
+    hours = p.duration_h or description.duration_h
+    keys = [RunKey(a, c, s, hours) for a in p.arms for s in p.seeds for c in p.cells]
+    out = config.runs_dir / description.name / PILOT_RUNS
+    result = run_set(description, trees, config, keys, out, freeze_id=None, evaluation_id=None,
+                     jobs=args.jobs, resume=False, report=_print)
+    _print(f"pilot: {len(result.done)} done, {len(result.failed)} failed in {result.wall_s} s -> {out}")
+    return 1 if result.failed else 0
+
+
+def cmd_lot(args) -> int:
+    """Every arm x cell x seed of the frozen description; refuses on a freeze mismatch, checks again after."""
+    import datetime as _dt
+
+    from .evaluation.lot import write_json_atomic
+    from .runner import RunKey, run_set
+
+    description = load_description(args.bench)
+    config = load_config(args.config)
+    trees = prepare_bench_trees(description, config)
+    check = check_freeze(description, trees)
+    if not check.ok:
+        _print(f"freeze MISMATCH (recorded {check.recorded_id}, current {check.current_id}): the lot does not start")
+        for line in check.differences:
+            _print(f"  {line}")
+        return 1
+    if description.duration_h is None:
+        raise DescriptionError("duration_h is not given")
+    fid = check.recorded_id
+    out = _lot_dir(config, description, fid)
+    keys = [RunKey(a, c, s, description.duration_h) for a, c, s in description.run_keys()]
+    started = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
+    _print(f"lot {description.name}, freeze {fid}: {len(keys)} runs -> {out}")
+    result = run_set(description, trees, config, keys, out, freeze_id=fid,
+                     evaluation_id=check.recorded_evaluation_id, jobs=args.jobs, report=_print)
+    after = check_freeze(description, trees)
+    write_json_atomic(out / "lot.json", {
+        "bench": description.name, "freeze_id": fid, "evaluation_id": check.recorded_evaluation_id,
+        "started": started, "finished": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "wall_s": result.wall_s, "jobs": args.jobs, "runs": len(keys), "done": result.done, "skipped": result.skipped,
+        "failed": result.failed, "freeze_ok_after": after.ok, "freeze_differences_after": after.differences})
+    _print(f"lot: {len(result.done)} done, {len(result.skipped)} skipped (already done), {len(result.failed)} failed "
+           f"in {result.wall_s} s; freeze after the lot: {'ok' if after.ok else 'MISMATCH'}")
+    for line in after.differences:
+        _print(f"  {line}")
+    return 0 if after.ok and not result.failed else 1
+
+
+def cmd_eval(args) -> int:
+    """Evaluate the lot of the recorded freeze (or the runs of ``--runs``) into results/eval.{json,md}."""
+    from .algorithms import get_adapter
+    from .evaluation import evaluate, load_lot, parse_evaluation, write_results
+
+    description = load_description(args.bench)
+    config = load_config(args.config)
+    spec = parse_evaluation(description)
+    freeze = read_freeze(description)
+    checked = False
+    if not args.no_freeze_check:
+        trees = prepare_bench_trees(description, config)
+        check = check_freeze(description, trees)
+        if not check.ok:
+            _print(f"freeze MISMATCH (recorded {check.recorded_id}, current {check.current_id}): no evaluation "
+                   f"(refreeze after an evaluation change; --no-freeze-check for a draft)")
+            for line in check.differences:
+                _print(f"  {line}")
+            return 1
+        checked = True
+    if args.runs is not None:
+        lot_dir = args.runs
+    elif freeze is not None:
+        lot_dir = _lot_dir(config, description, freeze["freeze_id"])
+    else:
+        raise DescriptionError("no freeze recorded and no --runs folder given")
+    evaluation_id = freeze.get("evaluation_id") if (freeze and checked) else None
+    lot = load_lot(description, spec, lot_dir, evaluation_id=evaluation_id,
+                   calc_states=get_adapter(description.algorithm).calc_states, recompute=args.recompute)
+    result = evaluate(description, spec, lot, lot_dir, freeze, freeze_checked=checked)
+    out = args.out or (description.folder / "results")
+    json_path, md_path = write_results(result, out, spec)
+    _print(f"{len(lot.runs)} runs ({lot.recomputed} metric sets computed), {len(lot.failed)} failed, "
+           f"{len(lot.missing)} missing; validity {result['validity']['status']}, precondition "
+           f"{result['precondition']['status']}")
+    for variant, text in result["verdicts"].items():
+        _print(f"  {variant}: {text}")
+    _print(f"-> {json_path}, {md_path}")
+    return 0
+
+
+def cmd_clean(args) -> int:
+    """Remove run data of the bench: the pilot and the lots of other freezes (``--all``: everything)."""
+    import shutil
+
+    description = load_description(args.bench)
+    config = load_config(args.config)
+    root = config.runs_dir / description.name
+    if not root.is_dir():
+        _print(f"nothing to clean ({root} does not exist)")
+        return 0
+    freeze = read_freeze(description)
+    keep = None if args.all or freeze is None else freeze["freeze_id"]
+    for child in sorted(root.iterdir()):
+        if child.name == keep:
+            continue
+        size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file())
+        shutil.rmtree(child) if child.is_dir() else child.unlink()
+        _print(f"removed {child} ({size / 1e6:.1f} MB)")
+    if keep:
+        _print(f"kept the lot of the current freeze {keep}")
     return 0
 
 
@@ -91,6 +227,16 @@ def cmd_diff_traces(args) -> int:
     from .trace_diff import diff_run
 
     result = diff_run(args.old, args.new)
+    for line in result.lines:
+        _print(line)
+    _print("IDENTICAL" if result.identical else "DIFFERENT")
+    return 0 if result.identical else 1
+
+
+def cmd_diff_runs(args) -> int:
+    from .trace_diff import diff_runs
+
+    result = diff_runs(args.first, args.second)
     for line in result.lines:
         _print(line)
     _print("IDENTICAL" if result.identical else "DIFFERENT")
@@ -118,10 +264,27 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--seed", type=int, required=True)
     run.add_argument("--hours", type=float, default=None, help="duration (default: duration_h of the bench)")
     run.add_argument("--out", type=Path, default=None, help="output folder (default: the cache runs folder)")
+    run.add_argument("--materialise-store-writes", action="store_true",
+                     help="audit: materialise every store write even without a restart event")
+    pilot = bench_command("pilot", cmd_pilot, "run the pilot set (outside the frozen lot)")
+    pilot.add_argument("--jobs", type=int, default=3, help="worker processes (default 3)")
+    lot = bench_command("lot", cmd_lot, "run the frozen lot (resumes: runs already done are skipped)")
+    lot.add_argument("--jobs", type=int, default=3, help="worker processes (default 3)")
+    ev = bench_command("eval", cmd_eval, "evaluate the lot into results/eval.json and eval.md")
+    ev.add_argument("--runs", type=Path, default=None, help="runs folder (default: the lot of the recorded freeze)")
+    ev.add_argument("--out", type=Path, default=None, help="output folder (default: results/ of the bench)")
+    ev.add_argument("--recompute", action="store_true", help="compute every metric again from the traces")
+    ev.add_argument("--no-freeze-check", action="store_true", help="draft evaluation without the freeze check")
+    clean = bench_command("clean", cmd_clean, "remove the pilot and the run data of other freezes")
+    clean.add_argument("--all", action="store_true", help="remove every run of the bench, the current lot too")
     diff = commands.add_parser("diff-traces", help="compare an old-chain run with a run of this tool, bit for bit")
     diff.add_argument("old", type=Path, help="summary JSON of the old run (runs/<key>.json, traces/<key>.npz beside)")
     diff.add_argument("new", type=Path, help="folder of the new run (trace.npz, record.json)")
     diff.set_defaults(func=cmd_diff_traces)
+    diff_runs = commands.add_parser("diff-runs", help="compare two runs of this tool, bit for bit")
+    diff_runs.add_argument("first", type=Path, help="folder of a run (trace.npz, record.json)")
+    diff_runs.add_argument("second", type=Path, help="folder of the other run")
+    diff_runs.set_defaults(func=cmd_diff_runs)
     return parser
 
 
@@ -129,7 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (DescriptionError, ConfigError, SnapshotError, CatalogError, KeyError) as err:
+    except (DescriptionError, ConfigError, SnapshotError, CatalogError, KeyError, MissingChannel) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
 

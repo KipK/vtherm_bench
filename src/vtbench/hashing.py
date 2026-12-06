@@ -46,11 +46,16 @@ def iter_tree_files(root: Path, excluded_names: frozenset[str] = frozenset()):
     return files
 
 
-def tree_digest(root: Path, excluded_names: frozenset[str] = frozenset()) -> tuple[str, int]:
-    """sha256 over the sorted (relative path, file sha256) pairs of a tree; returns (digest, file count)."""
+def tree_digest(root: Path, excluded_names: frozenset[str] = frozenset(),
+                include=None) -> tuple[str, int]:
+    """sha256 over the sorted (relative path, file sha256) pairs of a tree; returns (digest, file count).
+
+    ``include``: optional predicate on the relative POSIX path; files it refuses are left out."""
     digest = hashlib.sha256()
     count = 0
     for rel, path in iter_tree_files(root, excluded_names):
+        if include is not None and not include(rel):
+            continue
         digest.update(rel.encode("utf-8"))
         digest.update(b"\0")
         digest.update(sha256_file(path).encode("ascii"))

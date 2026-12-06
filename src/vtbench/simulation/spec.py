@@ -118,6 +118,9 @@ class RunSpec:
     # named by the adapter (for example "legacy_bench_replica").
     handler: str = "product"
     start_local: str = "06:00"                  # local clock time at t = 0
+    # Home Assistant store stand-in: materialise each write (call the data function, JSON round trip) only when a
+    # later load can read it back, i.e. when the run holds a restart event; otherwise a write is only counted.
+    materialise_store_writes: bool = False
 
     @property
     def run_id(self) -> str:

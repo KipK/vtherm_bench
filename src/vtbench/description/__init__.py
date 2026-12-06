@@ -6,6 +6,7 @@ from .schema import (
     CellSpec,
     DependencySpec,
     DescriptionError,
+    PilotSpec,
     find_description,
     load_description,
 )
@@ -16,6 +17,7 @@ __all__ = [
     "CellSpec",
     "DependencySpec",
     "DescriptionError",
+    "PilotSpec",
     "find_description",
     "load_description",
 ]

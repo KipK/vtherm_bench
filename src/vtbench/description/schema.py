@@ -14,10 +14,16 @@ from typing import Any
 import yaml
 
 DESCRIPTION_FILE_NAME = "bench.yaml"
+BENCH_METRICS_FILE_NAME = "metrics.py"
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_]*$")
 # How the arms are driven: the product's own handler through the plugin contract, unless the bench names a replica
 # of its algorithm adapter (``legacy_bench_replica`` for the old bench chain).
 DEFAULT_HANDLER = "product"
+# Top-level keys read by the evaluation (``vtbench.evaluation.spec``): they never change a run, so they are hashed
+# apart from the run inputs in the freeze (a rule changed after a lot needs a refreeze, not new runs).
+EVALUATION_KEYS = ("reported_cells", "validity", "metrics", "tables", "rules", "precondition", "evaluation")
+# Keys that change neither a run nor its evaluation.
+DOCUMENTATION_KEYS = ("question", "pilot")
 
 
 class DescriptionError(Exception):
@@ -62,6 +68,16 @@ class CellSpec:
 
 
 @dataclass(frozen=True)
+class PilotSpec:
+    """Runs made before the freeze to check a bench (``vtbench pilot``); outside the frozen lot."""
+
+    arms: tuple[str, ...]
+    cells: tuple[str, ...]
+    seeds: tuple[int, ...]
+    duration_h: float | None = None
+
+
+@dataclass(frozen=True)
 class BenchDescription:
     path: Path
     name: str
@@ -77,6 +93,27 @@ class BenchDescription:
     start_local: str = "06:00"
     algorithm_options: dict = field(default_factory=dict)
     handler: str = DEFAULT_HANDLER
+    pilot: "PilotSpec | None" = None
+    data: dict = field(default_factory=dict)      # the parsed file (anchors resolved), for hashing and evaluation
+
+    @property
+    def evaluation_data(self) -> dict:
+        """The evaluation sections of the file (validated by ``vtbench.evaluation.spec``)."""
+        return {k: self.data[k] for k in EVALUATION_KEYS if k in self.data}
+
+    def run_inputs_data(self) -> dict:
+        """The file without its evaluation and documentation sections: what can change a run."""
+        return {k: v for k, v in self.data.items() if k not in EVALUATION_KEYS + DOCUMENTATION_KEYS}
+
+    @property
+    def bench_metrics_file(self) -> Path | None:
+        """``metrics.py`` of the bench folder: metrics and tables of this bench, registered by name."""
+        path = self.folder / BENCH_METRICS_FILE_NAME
+        return path if path.is_file() else None
+
+    def run_keys(self) -> list[tuple[str, str, int]]:
+        """(arm, cell, seed) of the lot, in the canonical order: arms, then seeds, then cells (description order)."""
+        return [(arm, cell, seed) for arm in self.arms for seed in self.seeds for cell in self.cells]
 
     @property
     def folder(self) -> Path:
@@ -144,7 +181,8 @@ def load_description(target: Path) -> BenchDescription:
     top = _check_keys(
         str(path), data,
         required={"name", "question", "algorithm", "source", "arms", "reference_arm"},
-        optional={"dependencies", "cells", "seeds", "duration_h", "clock", "algorithm_options", "handler"},
+        optional={"dependencies", "cells", "seeds", "duration_h", "clock", "algorithm_options", "handler",
+                  *EVALUATION_KEYS, "pilot"},
     )
     arms: dict[str, ArmSpec] = {}
     arms_data = top["arms"]
@@ -184,6 +222,7 @@ def load_description(target: Path) -> BenchDescription:
     options = top.get("algorithm_options") or {}
     if not isinstance(options, dict):
         raise DescriptionError("algorithm_options: expected a mapping")
+    pilot = _pilot(top.get("pilot"), arms, cells) if top.get("pilot") is not None else None
     return BenchDescription(
         path=path,
         name=_check_name("name", top["name"]),
@@ -199,7 +238,28 @@ def load_description(target: Path) -> BenchDescription:
         start_local=str(clock.get("start_local", "06:00")),
         algorithm_options=dict(options),
         handler=_check_name("handler", top.get("handler", DEFAULT_HANDLER)),
+        pilot=pilot,
+        data=top,
     )
+
+
+def _pilot(data: Any, arms: dict, cells: dict) -> PilotSpec:
+    spec = _check_keys("pilot", data, {"cells", "seeds"}, {"arms", "duration_h"})
+    pilot_arms = tuple(spec.get("arms") or arms)
+    for arm in pilot_arms:
+        if arm not in arms:
+            raise DescriptionError(f"pilot.arms: unknown arm '{arm}'")
+    for cell in spec["cells"]:
+        if cell not in cells:
+            raise DescriptionError(f"pilot.cells: unknown cell '{cell}'")
+    seeds = spec["seeds"]
+    if not isinstance(seeds, list) or not seeds or not all(isinstance(s, int) and not isinstance(s, bool) for s in seeds):
+        raise DescriptionError("pilot.seeds: expected a non-empty list of integers")
+    hours = spec.get("duration_h")
+    if hours is not None and (not isinstance(hours, (int, float)) or hours <= 0):
+        raise DescriptionError("pilot.duration_h: expected a positive number")
+    return PilotSpec(arms=pilot_arms, cells=tuple(spec["cells"]), seeds=tuple(int(s) for s in seeds),
+                     duration_h=float(hours) if hours is not None else None)
 
 
 CELL_REQUIRED = {"plant", "emitter", "sensor", "actuator", "outdoor", "setpoint"}

@@ -23,6 +23,9 @@ class ImportCheck:
 class AlgorithmAdapter:
     name: str = ""
     import_check: ImportCheck
+    # Named states of the categorical calculation channels, for the metrics (``state.<name>`` channels):
+    # name -> (calculation channel, recorded value).
+    calc_states: dict[str, tuple[str, str]] = {}
 
     def dependency_packages(self) -> dict[str, str]:
         """Dependency name of the description -> top-level package it provides."""

@@ -393,6 +393,10 @@ class SmartPIBenchReplicaHandler(SmartPIProbes):
 class SmartPIAdapter(AlgorithmAdapter):
     name = "smartpi"
     handlers = HANDLERS
+    calc_states = {
+        "guard_cut": ("integral_mode", "I:OVERRIDE(guard_cut)"),         # the integral is overridden by a guard cut
+        "deadband_integral": ("integral_mode", "I:RUN(deadband)"),       # the integral runs inside the deadband
+    }
     import_check = ImportCheck(
         arm_package="custom_components.vtherm_smartpi",
         modules=(

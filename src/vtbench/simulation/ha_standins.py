@@ -14,7 +14,9 @@ every wait instantaneous:
 - ``Store``: an in-memory store per key. A write keeps the JSON round trip of Home Assistant's file store (what a later
   load returns is what a restart would read); ``async_delay_save`` keeps Home Assistant's debounce (each call pushes
   the write back to its own deadline; the data function is called when the write happens). Delayed writes are
-  ``SOFTWARE_TIMER`` events: they do not advance the plant.
+  ``SOFTWARE_TIMER`` events: they do not advance the plant. In a run without a restart event nothing loads a store
+  back after a write: the writes keep their timing and count but are not materialised (no data function call, no JSON
+  round trip); a load of a key written that way fails loudly.
 - ``hass.states.get``: states set by the simulation (timed events), None for any other entity.
 - ``hass.bus.async_fire``, persistent notifications and repair issues: recorded with the simulated time.
 - translations: none (the product code falls back to its own texts).
@@ -173,9 +175,10 @@ class SimConfigEntries:
 class SimHass:
     """The ``hass`` object given to the plugin: configuration, states, bus, config entries, tasks, executor."""
 
-    def __init__(self, sim: "Simulation", config: SimConfig) -> None:
+    def __init__(self, sim: "Simulation", config: SimConfig, *, materialise_store_writes: bool = True) -> None:
         self.sim = sim
         self.config = config
+        self.materialise_store_writes = materialise_store_writes
         self.data: dict = {}
         self.states = SimStates(self)
         self.bus = SimBus(self)
@@ -300,6 +303,9 @@ def call_later(hass: SimHass, delay, action):
 
 
 # -- store ---------------------------------------------------------------------------------------------------------
+NOT_MATERIALISED = "vtbench: store write counted, not materialised"
+
+
 class SimStore:
     """Stand-in of ``homeassistant.helpers.storage.Store``, in memory, keyed by the store key."""
 
@@ -320,10 +326,17 @@ class SimStore:
 
     async def async_load(self) -> Any:
         stored = self.hass.storage.get(self.key)
+        if stored is NOT_MATERIALISED:
+            raise RuntimeError(f"store {self.key}: loaded after a write that was not materialised (a run that reads "
+                               f"a store back must materialise its writes)")
         return None if stored is None else self._round_trip(stored)
 
     def _write(self, data: Any) -> None:
         self.hass.storage[self.key] = self._round_trip(data)
+        self.hass.counters["store_writes"] += 1
+
+    def _write_counted(self) -> None:
+        self.hass.storage[self.key] = NOT_MATERIALISED
         self.hass.counters["store_writes"] += 1
 
     def _cancel_delayed(self) -> None:
@@ -334,7 +347,10 @@ class SimStore:
 
     async def async_save(self, data: Any) -> None:
         self._cancel_delayed()
-        self._write(data)
+        if self.hass.materialise_store_writes:
+            self._write(data)
+        else:
+            self._write_counted()
 
     def async_delay_save(self, data_func: Callable[[], Any], delay: float = 0) -> None:
         self._data_func = data_func
@@ -360,7 +376,10 @@ class SimStore:
         self._cancel_write = self._write_due = self._next_write_time = None
         self._data_func = None
         if func is not None:
-            self._write(func())
+            if self.hass.materialise_store_writes:
+                self._write(func())
+            else:
+                self._write_counted()
 
     async def async_remove(self) -> None:
         self._cancel_delayed()

@@ -19,10 +19,17 @@ def use_import_path(paths: list[Path]) -> None:
         sys.path.insert(0, p)
 
 
-def execute_run(spec: RunSpec, adapter, out_dir: Path) -> dict:
-    """Run ``spec`` and write ``trace.npz`` and ``record.json`` in ``out_dir``; return the record."""
+def execute_run(spec: RunSpec, adapter, out_dir: Path, *, extra: dict | None = None,
+                finalize=None) -> tuple[dict, dict]:
+    """Run ``spec`` and write ``trace.npz`` and ``record.json`` in ``out_dir``; return the record and the arrays.
+
+    ``extra``: values added to the record; ``finalize(record)``: called on the record before it is written."""
     logging.disable(logging.INFO)     # the algorithm's info logs cost time and change nothing
     sim = Simulation(spec, adapter)
     record = sim.run()
-    write_run(out_dir, sim.recorder.arrays(spec.duration_s), record)
-    return record
+    record.update(extra or {})
+    if finalize is not None:
+        finalize(record)
+    arrays = sim.recorder.arrays(spec.duration_s)
+    write_run(out_dir, arrays, record)
+    return record, arrays
