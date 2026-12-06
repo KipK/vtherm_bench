@@ -1,0 +1,14 @@
+uPlot 1.6.32 (MIT licence, LICENSE beside this file), vendored for the report page: no CDN, no build step.
+
+Source: npm tarball https://registry.npmjs.org/uplot/-/uplot-1.6.32.tgz
+  npm integrity  sha512-KIMVnG68zvu5XXUbC4LQEPnhwOxBuLyW1AHtpm6IKTXImkbLgkMy+jabjLgSLMasNuGGzQm/ep3tOkyTxpiQIw==
+  sha1           c800a63b432bad692d6d746f44f0882aa73a49ae
+  sha256         4b8a8191e425658e3ea8c8c1314b0fc679c861ee3a1af2b20c7b16ba50b5133d
+
+Files copied unchanged from package/ of the tarball:
+  dist/uPlot.iife.min.js  sha256 19c8d4c6ad88929a79f4ae49d6f7161566dfd0ba3d15cc495e974f787eb78f1f
+  dist/uPlot.min.css      sha256 df630c6a8d6f8eeaff264b50f73ce5b114f646ffd9a0bb74f049b0a00135fa04
+  LICENSE                 sha256 8f989229699b4fe2f1a0432d0e9edc338a8a911e250e2d1b01ecd770a5f5b1bd
+
+To update: download the new tarball, check its npm integrity, copy the same three files, update this file and the
+test that checks these hashes (tests/test_report.py).

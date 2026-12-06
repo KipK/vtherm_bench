@@ -15,6 +15,10 @@ vtbench = "vtbench.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# The report page and the vendored uPlot (copied into each report folder).
+vtbench = ["report/static/*", "report/vendor/uplot/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # The venv mirrors the SmartPI test environment; its Home Assistant pytest plugin is not used here, and respx would

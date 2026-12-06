@@ -5,7 +5,8 @@ Assistant are imported once for all its runs. It reads one JSON request per line
 per request on its protocol stream (the original stdout; anything the simulation prints goes to stderr):
 
 - start: ``{"bench", "config", "arm", "sys_path", "owners", "arm_snapshot", "freeze_id", "evaluation_id"}`` (argv)
-- request ``{"cmd": "run", "cell", "seed", "hours", "out"}`` -> ``{"event": "done" | "failed", ...}``
+- request ``{"cmd": "run", "cell", "seed", "hours", "out"}`` -> ``{"event": "done" | "failed", ...}`` (with the
+  process's peak resident memory so far, ``peak_rss_mb``)
 - request ``{"cmd": "stop"}`` or end of input -> exit.
 
 A run writes ``trace.npz``, ``record.json`` and ``metrics.json`` atomically in its folder; a failed run writes
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import resource
 import sys
 import time
 import traceback
@@ -36,6 +38,11 @@ def import_origins(owners: dict[str, str]) -> dict:
                 if any(not os.path.realpath(f).startswith(root.rstrip("/") + "/") for f in files):
                     outside.append(name)
     return {"checked": checked, "outside": sorted(outside)}
+
+
+def peak_rss_mb() -> float:
+    """Peak resident memory of this process so far, in MB (Linux reports kilobytes)."""
+    return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
 
 
 def main() -> int:
@@ -85,7 +92,8 @@ def main() -> int:
                 write_run_metrics(out, init.get("evaluation_id"), compute_run_metrics(run, evaluation))
                 metrics_s = round(time.perf_counter() - m0, 2)
             send({"event": "done", "run": run_id, "n_calc": record["n_calc"], "wall_s": record["wall_s"],
-                  "metrics_s": metrics_s, "total_s": round(time.perf_counter() - t0, 1)})
+                  "metrics_s": metrics_s, "total_s": round(time.perf_counter() - t0, 1),
+                  "peak_rss_mb": peak_rss_mb()})
         except Exception as err:  # noqa: BLE001  a failed run is recorded, the lot goes on
             text = traceback.format_exc()
             print(text, file=sys.stderr, flush=True)
@@ -95,7 +103,7 @@ def main() -> int:
             except OSError:
                 pass
             send({"event": "failed", "run": run_id, "error": f"{type(err).__name__}: {err}",
-                  "total_s": round(time.perf_counter() - t0, 1)})
+                  "total_s": round(time.perf_counter() - t0, 1), "peak_rss_mb": peak_rss_mb()})
     return 0
 
 

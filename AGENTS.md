@@ -40,11 +40,15 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
 3. `vtbench snapshot <bench>`: builds the arm trees (git archive of the ref, patch, untracked tarball) and checks that
    the arm package and `vtherm_api` import from the snapshots only. Cached: reruns are instant.
 4. `vtbench pilot <bench>`: the `pilot` section (a few cheap runs, always rerun, never evaluated). Look at the
-   run folder and the log before committing to a lot. Skip if the bench is a copy of one already piloted.
+   report `<bench>/report_pilot/index.html` (charts of every run, provisional rule table) and the log before
+   committing to a lot. Skip if the bench is a copy of one already piloted.
 5. `vtbench freeze <bench>`: writes `freeze.json` next to `bench.yaml`. The freeze id names the lot folder.
-6. `vtbench lot <bench> [--jobs 3]`: the whole lot. Heavy and long (see Rules). A 288 h run takes 85 s (legacy
-   handler) to 10 min (product handler); 16 such runs at `--jobs 3` took 9 min with the legacy handler.
-7. `vtbench eval <bench>`: `results/eval.json` and `results/eval.md` in the bench folder. Read `eval.md`.
+6. `vtbench lot <bench> [--jobs N]`: the whole lot. Heavy and long (see Rules). A 288 h run takes 65-85 s (legacy
+   handler) to 10 min (product handler with the room model jobs); 16 such runs took 7-8 min with the legacy handler.
+   It prints the path of the live report `<bench>/report/index.html`: give it to the owner, who opens it in a
+   browser and follows the lot (the page reloads its data every 10 s while the lot runs).
+7. `vtbench eval <bench>`: `results/eval.json` and `results/eval.md` in the bench folder. Read `eval.md`. Then
+   `vtbench report <bench>` so that the page shows the final verdict (it shows a provisional rule table until then).
 8. `vtbench clean <bench>`: delete run data when done (keeps the current lot; `--all`: everything).
 
 Freeze and refreeze:
@@ -60,7 +64,7 @@ Freeze and refreeze:
   recomputes the metrics from the traces; logged in `evaluation_changes` of `freeze.json`. State such a change in the
   report. A change of `question` or `pilot` only needs the refreeze (same ids, nothing logged).
 - `vtbench freeze <bench> --check` only compares (exit 1 on mismatch).
-- `clean` without a `freeze.json` removes every run of the bench (nothing is "current" to keep).
+- `clean` without a `freeze.json` refuses (nothing is "current" to keep) unless `--all`.
 - Resume: an interrupted `lot` is simply started again; runs with a `record.json` of the same freeze id and no
   `error.json` are skipped, failed runs are retried. `lot` also refuses when `duration_h` is missing.
 - `eval --no-freeze-check` is a draft evaluation (the report says the freeze was not checked): never use it for a
@@ -75,8 +79,9 @@ All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run d
 | `validate` | | parse the description, lot inputs, catalog names, options, events, metrics and rules; prints counts (arms, runs in the lot, metrics, rules) |
 | `snapshot` | | build/find `<cache>/arms/*`; prints `built`/`cached` per arm and dependency, then isolation per arm |
 | `freeze` | `--check` | write `<bench>/freeze.json` (`freeze_id`, `evaluation_id`, hashes), or compare only |
-| `pilot` | `--jobs N` (3) | the `pilot` section into `<cache>/runs/<bench>/pilot/` (arms x seeds x cells, `duration_h` of the pilot or of the bench); no freeze needed |
-| `lot` | `--jobs N` (3) | every arm x seed x cell into `<cache>/runs/<bench>/<freeze id>/`, plus `progress.jsonl`, `lot.json`, `logs/` |
+| `pilot` | `--jobs N` (3), `--min-free-mb M` (1500) | the `pilot` section into `<cache>/runs/<bench>/pilot/` (arms x seeds x cells, `duration_h` of the pilot or of the bench); no freeze needed; live report in `<bench>/report_pilot/` |
+| `lot` | `--jobs N` (3), `--min-free-mb M` (1500) | every arm x seed x cell into `<cache>/runs/<bench>/<freeze id>/`, plus `progress.jsonl`, `lot.json`, `logs/`; live report in `<bench>/report/`. Stops (exit 1) when the machine's available memory falls under M MB (0: no limit): rerun with fewer `--jobs`, it resumes |
+| `report` | `--pilot`, `--runs DIR`, `--out DIR` | rebuild the HTML report from the run data, no simulation: the lot of the recorded freeze (`<bench>/report/`), the pilot (`<bench>/report_pilot/`) or another runs folder (`DIR/report`). Shows the final verdict when `results/eval.json` belongs to the same freeze |
 | `eval` | `--runs DIR` (other runs folder), `--out DIR` (default `<bench>/results`), `--recompute` (all metrics again from the traces), `--no-freeze-check` | `eval.json`, `eval.md`; prints runs, failed, missing, validity, precondition, verdicts. Exit 0 whatever the verdict |
 | `clean` | `--all` | remove the pilot and the lots of other freezes; `--all` the current lot too. Without a `freeze.json` it refuses (exit 1) unless `--all` |
 | `run` | `--arm A --cell C --seed N` (required), `--hours H`, `--out DIR`, `--materialise-store-writes` | ONE run in the current process (debug; needs no freeze) into `<cache>/runs/<bench>/unfrozen/<arm>/<cell>/seed_<N>/` or `--out`. A long run blocks: use `--hours` small |
@@ -84,7 +89,15 @@ All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run d
 | `diff-runs` | `first second`, `--ignore PATH` (repeatable dotted record path) | compare two run folders of this tool, bit for bit (identity checks after a code change, or of two arms that must run alike: `--ignore run --ignore arm --ignore spec.arm --ignore spec.algorithm_options`); prints IDENTICAL/DIFFERENT |
 
 `lot`/`pilot` use persistent worker processes (one arm each, `OMP_NUM_THREADS=1`). A failed run is recorded in
-`error.json`, the lot goes on, the exit code is 1.
+`error.json`, the lot goes on, the exit code is 1. Each finished run prints its worker's peak memory; the summary line
+gives the largest worker peak, all workers together and the lowest available memory of the machine.
+
+Sizing (8 GB machine, measured 2026-12-06 on the 16 runs of `slow_room_b_episode_cut`, 288 h, legacy handler):
+`--jobs 3` is the default and the right value. A worker's peak memory is 300 MB after its first run and grows by
+about 50-100 MB with each run it makes (470 MB after its third); a vt_tpi product worker stays near 220 MB on 240 h
+runs. With 4 workers each run took 149 s of CPU against 88-91 s with 3 workers in the same session (71-73 s on a
+quiet machine): the cores are shared with the editor, so a fourth worker lowers the throughput (16 runs: about
+600 s at 4 workers against 470 s at 3) and it pushed the available memory under 1.5 GB (the lot stopped by itself).
 
 ## bench.yaml
 
@@ -255,10 +268,37 @@ the function in `metrics:` with `function: <name>`. Example: `slow_room_b_episod
   `freeze_id`, arm snapshot, imports), `metrics.json` (metric values tagged with the evaluation id), `error.json` (a
   failed run: traceback; the run is not done).
 - Lot folder: `progress.jsonl` (append-only JSON lines: `start`, `worker_start`, `run_start`, `run_done` with
-  `wall_s`, `run_failed`, `end`), `lot.json` (summary, `freeze_ok_after`), `logs/worker_<i>_<arm>.log`.
+  `wall_s`, `total_s` and `peak_rss_mb` (the worker's peak resident memory so far), `run_failed`, `memory_low`,
+  `run_interrupted`, `worker_exit`, `end`), `lot.json` (summary, `freeze_ok_after`, `memory`: lowest available MB,
+  largest sum of the workers' memory, peak per run; `stopped`, `interrupted`), `logs/worker_<i>_<arm>.log`.
 - `<bench>/results/eval.json` (verdicts, validity, precondition, rules, groups, tables, `failed_runs`) and
   `eval.md` (verdicts, validity, precondition, rules per variant, group values, one section per bench table; it states
   the freeze and evaluation ids and whether the freeze was checked).
+- `<bench>/report/` (lot) and `<bench>/report_pilot/` (pilot): the HTML report, section "Report".
+
+## Report
+
+A static page that opens from the disk (`file://`, any browser; no server, no network: uPlot 1.6.32 is vendored in
+`src/vtbench/report/vendor/uplot/`, MIT, version and hashes in `SOURCE.txt`). Python writes data only, the page draws.
+
+- Folder: `index.html`, `assets/` (page code and uPlot), `data/manifest.js` (`window.VTBENCH_MANIFEST`: bench,
+  runs and their state, metric values, progress, provisional rules, final evaluation) and
+  `data/<arm>__<cell>__seed_<n>.js` (one per finished run, about 50 KB for 288 h). Scripts assigning to a global,
+  because a page opened from the disk cannot `fetch` JSON; every file is written atomically.
+- Live: `lot`/`pilot` install the page first, then rewrite the manifest after every progress event (a finished run
+  first gets its data file). The page reloads the manifest every 10 s while the lot runs and stops after its end.
+  Progress shows done / failed / running / waiting runs, elapsed time and an estimate of the time left. A failure of
+  the report prints a warning and never stops the lot.
+- Content: progress; setup (question, arms, cells); verdict from `results/eval.json` when it belongs to the same
+  freeze, else a PROVISIONAL rule table (the evaluator's rule code on the runs done so far; validity, precondition
+  and bench tables only come from `vtbench eval`); groups (per cell, one strip per metric value: a dot per seed, the
+  arm's mean, the reference's range over the seeds as the noise-floor band); runs (a cell and seed, arms overlaid:
+  room temperature and setpoint, heater command and realised power, then the algorithm's charts against the plant's
+  values: SmartPI a and b, TPI Kext and Kint; synchronised cursors, drag to zoom every chart, double click to zoom
+  out); run table (status, time, calculations, worker peak memory, error).
+- Reduction: 600 time buckets per run (runs of the same duration share them, so arms overlay); per bucket the lowest
+  and highest value in time order (temperatures, learned values: extremes kept) or the time-weighted mean (heater).
+- `vtbench report <bench>` rebuilds it (no simulation): after `eval`, for an old lot, or after a tool update.
 
 ## Rules for agents
 
@@ -266,6 +306,9 @@ the function in `metrics:` with `function: <name>`. Example: `slow_room_b_episod
   suite. Never start a second beside it, and never beside simulations from another repository.
 - Run `lot` (and long `pilot`/`run`) as a background task of the session (`run_in_background`), then do nothing
   else heavy and DO NOT POLL it: wait for the completion notification. Read `lot.json` / the summary line afterwards.
+  Give the owner the path of the live report printed at the start; the owner watches the page, the agent does not.
+- Memory: a lot stops by itself when the machine's available memory falls under `--min-free-mb` (1500 MB): workers
+  killed, their runs left undone. Rerun `lot` with fewer `--jobs` (it resumes); never lower the floor to push through.
   Detached `setsid nohup` only if the run must outlive the session, and say so.
 - Never edit a frozen bench (`bench.yaml`, patches, `metrics.py`) after a lot without refreezing, and say what
   changed (run inputs: new lot; evaluation only: same runs). Never edit files under `<cache>/arms/` or the run folders.
@@ -302,6 +345,10 @@ the function in `metrics:` with `function: <name>`. Example: `slow_room_b_episod
 | `a lot needs duration_h, seeds: not given` | `validate` requires the lot inputs |
 | `no freeze recorded ...: nothing removed` | `clean` without `freeze.json`: freeze first, or `clean --all` |
 | `N failed` / `N missing` in the `eval` summary line | failed or absent runs (validity fails): see `error.json`, rerun `lot` (resumes) |
+| `STOP: available memory ... under the floor` | the machine ran short of memory (other jobs, too many workers): rerun `lot` with fewer `--jobs`; it resumes |
+| `no freeze recorded: give --pilot or --runs DIR` (`report`) | no lot to report: `vtbench report <bench> --pilot`, or freeze and run the lot |
+| `warning: progress listener failed on ...` | the live report could not be written (the lot goes on): `vtbench report <bench>` afterwards |
+| the page shows "data/manifest.js could not be read" | no report data yet: the lot has not started, or run `vtbench report <bench>` |
 
 ## Adding an algorithm adapter
 
@@ -310,7 +357,9 @@ package and modules to import, `calc_states`, `services` (timed event services a
 own modules: part of the freeze of its benches only), `dependency_packages`, plus `options()`, `create_handler()` and
 the recorded channels as in `smartpi.py` or `vt_tpi.py`). `product_handler.py` drives any handler through the
 `vtherm_api` handler contract (a plugin factory, or VT's built-in handler as `vt_tpi.py` does); private algorithm names
-stay in the adapter module only. Register the module in `all_adapters()` of `base.py`. Follow
+stay in the adapter module only. Register the module in `all_adapters()` of `base.py`. Add its report charts to
+`ALGORITHM_CHARTS` in `src/vtbench/report/channels.py` (series of recorded channels, labels, units, the plant's
+reference values; report code, not part of a freeze id). Follow
 `docs/smartpi_adapter.md` / `docs/vt_tpi_adapter.md` (what is real product code, what is simulated, probes) and add
 tests in `tests/`. Anything the product needs that VT or Home Assistant does not provide in the simulation must fail
 loudly (a stand-in raising), never be invented.

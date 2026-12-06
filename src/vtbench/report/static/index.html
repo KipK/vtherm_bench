@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vtbench report</title>
+<link rel="stylesheet" href="assets/uPlot.min.css">
+<link rel="stylesheet" href="assets/report.css">
+<script src="assets/uPlot.iife.min.js"></script>
+</head>
+<body class="viz-root">
+<header class="top">
+  <h1 id="title">vtbench report</h1>
+  <span class="meta" id="subtitle"></span>
+  <nav>
+    <a href="#progress">Progress</a><a href="#setup">Setup</a><a href="#verdict">Verdict</a>
+    <a href="#groups">Groups</a><a href="#run">Runs</a><a href="#run-table">Run table</a>
+  </nav>
+  <span class="spacer"></span>
+  <button id="theme" type="button" title="Colour theme">Theme: auto</button>
+</header>
+<main>
+  <section class="card" id="progress"><h2>Progress</h2><div id="progress-body" class="empty">Loading data/manifest.js ...</div></section>
+  <section class="card" id="setup"><h2>Setup</h2><div id="setup-body"></div></section>
+  <section class="card" id="verdict"><h2>Verdict</h2><div id="verdict-body"></div></section>
+  <section class="card" id="groups"><h2>Groups: each arm over the seeds</h2><div id="groups-body"></div></section>
+  <section class="card" id="run"><h2>Runs</h2><div id="run-body"></div></section>
+  <section class="card" id="run-table"><h2>Run table</h2><div id="run-table-body"></div></section>
+</main>
+<noscript>This report needs JavaScript (no network access: every file is local).</noscript>
+<script src="assets/report.js"></script>
+</body>
+</html>

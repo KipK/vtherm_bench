@@ -5,7 +5,12 @@ The orchestrator runs in the foreground and never detaches anything: it starts a
 waits on their answers (blocking reads, no polling). When a worker has no run of its arm left it stops, and a worker
 for the arm with the most runs waiting takes its place. A run whose ``record.json`` holds the current freeze id is
 skipped (resume). A failed run is recorded (``error.json``) and the lot goes on; a worker that dies is replaced.
-Progress: one JSON line per event in ``progress.jsonl`` of the output folder (append only) and a line on stdout.
+Progress: one JSON line per event in ``progress.jsonl`` of the output folder (append only) and a line on stdout;
+``on_event(event, data)`` receives the same events (the live report listens there; its errors never stop a lot).
+
+Memory: each worker reports its peak resident memory with every run (``peak_rss_mb``). A watch thread reads the
+available memory of the machine every few seconds; when it falls under ``min_free_mb`` the lot stops: the workers are
+killed, their runs are left undone (no record, so the next ``lot`` runs them) and the result says why.
 """
 
 from __future__ import annotations
@@ -26,7 +31,7 @@ from ..config import MachineConfig
 from ..description import BenchDescription
 from ..evaluation.lot import ERROR_FILE, RECORD_FILE, TRACE_FILE, run_dir, write_json_atomic
 
-DEFAULT_JOBS = 3
+MEMORY_WATCH_S = 5.0             # period of the memory watch (the command line sets the floor and the worker count)
 THREAD_ENV = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 PROGRESS_FILE = "progress.jsonl"
 
@@ -49,6 +54,32 @@ class RunSetResult:
     failed: list[dict] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     wall_s: float = 0.0
+    stopped: str | None = None                 # why the lot stopped before its end (low memory), else None
+    interrupted: list[str] = field(default_factory=list)
+    memory: dict = field(default_factory=dict)  # min_available_mb, max_workers_rss_mb, peak_rss_mb per run
+
+
+def available_memory_mb() -> float | None:
+    """``MemAvailable`` of ``/proc/meminfo`` in MB (None where it does not exist)."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        return None
+    return None
+
+
+def process_rss_mb(pid: int) -> float | None:
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) / 1024.0
+    except OSError:
+        return None
+    return None
 
 
 def _now() -> str:
@@ -102,9 +133,12 @@ class _Worker:
 
 
 def run_set(description: BenchDescription, trees: BenchTrees, config: MachineConfig, keys: list[RunKey],
-            out_root: Path, *, freeze_id: str | None, evaluation_id: str | None, jobs: int = DEFAULT_JOBS,
-            resume: bool = True, report=print) -> RunSetResult:
-    """Run ``keys`` into ``out_root/<arm>/<cell>/seed_<n>``; return what was done, failed and skipped."""
+            out_root: Path, *, freeze_id: str | None, evaluation_id: str | None, jobs: int,
+            resume: bool = True, report=print, on_event=None, min_free_mb: float | None = None) -> RunSetResult:
+    """Run ``keys`` into ``out_root/<arm>/<cell>/seed_<n>``; return what was done, failed and skipped.
+
+    ``on_event(event, data)``: called after each progress event; ``min_free_mb``: memory floor (None or 0: no
+    watch)."""
     from ..algorithms import get_adapter
 
     adapter = get_adapter(description.algorithm)
@@ -114,8 +148,14 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
     result = RunSetResult()
 
     def log(event: str, **data) -> None:
-        progress.write(json.dumps({"at": _now(), "event": event, **data}) + "\n")
+        entry = {"at": _now(), "event": event, **data}
+        progress.write(json.dumps(entry) + "\n")
         progress.flush()
+        if on_event is not None:
+            try:
+                on_event(event, entry)
+            except Exception as err:  # noqa: BLE001  a listener (the live report) never stops a lot
+                report(f"warning: progress listener failed on {event}: {type(err).__name__}: {err}")
 
     pending: dict[str, list[RunKey]] = {}
     for key in keys:
@@ -126,7 +166,8 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
     for arm in pending:                       # longest first, canonical order otherwise (stable sort)
         pending[arm].sort(key=lambda k: -k.hours)
     total = sum(len(v) for v in pending.values())
-    log("start", runs=total, skipped=len(result.skipped), jobs=jobs, freeze_id=freeze_id)
+    log("start", runs=total, skipped=len(result.skipped), skipped_runs=result.skipped, jobs=jobs,
+        freeze_id=freeze_id, min_free_mb=min_free_mb)
     report(f"{total} runs to do, {len(result.skipped)} already done; up to {jobs} workers")
     if total == 0:
         log("end", done=0, failed=0, wall_s=0.0)
@@ -181,23 +222,56 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
         worker.send({"cmd": "run", "cell": key.cell, "seed": key.seed, "hours": key.hours, "out": str(out)})
         log("run_start", run=key.run_id, worker=worker.index)
 
+    memory = {"min_available_mb": None, "max_workers_rss_mb": None, "peak_rss_mb": {}}
+    watch_stop = threading.Event()
+
+    def watch_memory() -> None:
+        """Sample the available memory and the workers' resident memory; signal a low-memory stop once."""
+        signalled = False
+        while not watch_stop.wait(MEMORY_WATCH_S):
+            avail = available_memory_mb()
+            rss = [r for w in list(workers) if (r := process_rss_mb(w.proc.pid)) is not None]
+            if avail is not None:
+                low = memory["min_available_mb"]
+                memory["min_available_mb"] = round(avail if low is None else min(low, avail), 1)
+            if rss:
+                high = memory["max_workers_rss_mb"]
+                memory["max_workers_rss_mb"] = round(max(sum(rss), high or 0.0), 1)
+            if min_free_mb and avail is not None and avail < min_free_mb and not signalled:
+                signalled = True
+                events.put((None, {"event": "memory_low", "available_mb": round(avail, 1)}))
+
+    watcher = threading.Thread(target=watch_memory, daemon=True)
+
     while spawn_for_best_arm():
         pass
+    watcher.start()
     try:
         while workers:
             worker, msg = events.get()
             event = msg.get("event")
+            if event == "memory_low":
+                result.stopped = (f"available memory {msg['available_mb']} MB under the floor of {min_free_mb} MB: "
+                                  f"the lot stopped (run it again with fewer --jobs to resume)")
+                log("memory_low", available_mb=msg["available_mb"], min_free_mb=min_free_mb)
+                report(f"STOP: {result.stopped}")
+                pending.clear()
+                for w in workers:
+                    w.proc.kill()
+                continue
             if event == "ready":
                 assign(worker)
             elif event in ("done", "failed"):
                 key = worker.current
                 worker.current = None
                 finished += 1
+                if msg.get("peak_rss_mb") is not None:
+                    memory["peak_rss_mb"][msg["run"]] = msg["peak_rss_mb"]
                 if event == "done":
                     result.done.append(msg["run"])
                     log("run_done", **{k: v for k, v in msg.items() if k != "event"})
                     report(f"[{finished}/{total}] done {msg['run']}: {msg['n_calc']} calculations, "
-                           f"{msg['total_s']} s")
+                           f"{msg['total_s']} s, worker peak memory {msg.get('peak_rss_mb')} MB")
                 else:
                     result.failed.append({"run": msg["run"], "error": msg.get("error")})
                     log("run_failed", **{k: v for k, v in msg.items() if k != "event"})
@@ -206,7 +280,10 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
             elif event == "exit":
                 workers.remove(worker)
                 worker.log.close()
-                if worker.current is not None:          # died during a run
+                if worker.current is not None and result.stopped:      # killed by the memory stop
+                    result.interrupted.append(worker.current.run_id)
+                    log("run_interrupted", run=worker.current.run_id, worker=worker.index)
+                elif worker.current is not None:          # died during a run
                     key = worker.current
                     finished += 1
                     error = f"worker exited with code {msg.get('code')} during the run"
@@ -220,6 +297,9 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
                 while spawn_for_best_arm():
                     pass
     finally:
+        watch_stop.set()
+        if watcher.is_alive():
+            watcher.join(timeout=MEMORY_WATCH_S + 1)
         for worker in workers:
             worker.stop()
         for worker in workers:
@@ -228,6 +308,8 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
             except subprocess.TimeoutExpired:
                 worker.proc.kill()
         result.wall_s = round(time.perf_counter() - t0, 1)
-        log("end", done=len(result.done), failed=len(result.failed), wall_s=result.wall_s)
+        result.memory = memory
+        log("end", done=len(result.done), failed=len(result.failed), wall_s=result.wall_s, stopped=result.stopped,
+            min_available_mb=memory["min_available_mb"], max_workers_rss_mb=memory["max_workers_rss_mb"])
         progress.close()
     return result

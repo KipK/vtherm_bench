@@ -39,8 +39,11 @@ vtbench validate <bench>        # check the description file (lot inputs, catalo
 vtbench snapshot <bench>        # build the arm and dependency snapshots, check import isolation
 vtbench pilot <bench>           # run the pilot set of the description (outside the frozen lot, always rerun)
 vtbench freeze <bench>          # record freeze.json; --check compares a fresh computation with it
-vtbench lot <bench> [--jobs 3]  # run the frozen lot (refuses on a freeze mismatch, checks again after; resumes)
+vtbench lot <bench> [--jobs 3]  # run the frozen lot (refuses on a freeze mismatch, checks again after; resumes);
+                                # live HTML report in <bench>/report/; stops under --min-free-mb of free memory
 vtbench eval <bench>            # evaluate the lot: results/eval.json and results/eval.md in the bench folder
+vtbench report <bench> [--pilot | --runs DIR] [--out DIR]
+                                # rebuild the HTML report from the run data (no simulation)
 vtbench clean <bench> [--all]   # remove the pilot and the run data of other freezes (--all: everything;
                                 # without a freeze it refuses unless --all)
 vtbench run <bench> --arm A --cell C --seed N [--hours H] [--out DIR]
@@ -66,6 +69,13 @@ snapshots, catalog entries, simulation code, environment), whose hash is the fre
 evaluation inputs (evaluation sections, the bench's `metrics.py`, metric and evaluation code). Changing a rule after a
 lot needs a refreeze (logged in `evaluation_changes`), not new runs. Evaluation grammar, metrics and outputs:
 `docs/evaluation.md`.
+
+Report: `vtbench lot` and `vtbench pilot` write a static HTML page in the bench folder (`report/index.html`,
+`report_pilot/index.html`) that opens from the disk without a server and follows the lot while it runs (the page
+reloads its data every 10 s): progress and time left, setup, verdict (final from `results/eval.json`, else a
+provisional rule table), the spread of each metric value over the seeds per arm, and the charts of every run with the
+arms overlaid. Python writes only data (`data/manifest.js`, one `data/<run>.js` per finished run); the page draws with
+uPlot. Details: `AGENTS.md`, section "Report".
 
 How an arm is driven (description field `handler`): `product` (default) creates the arm's own plugin handler with
 its `vtherm_api` factory and drives it through the plugin contract with a simulated VT thermostat runtime and Home
@@ -93,6 +103,8 @@ instant they come after the setpoint changes and before the sensor sample.
 - `src/vtbench/runner/`: lot orchestrator and worker processes.
 - `src/vtbench/metrics/`: metrics library (pure functions of the recorded channels) and the registry of bench metrics.
 - `src/vtbench/evaluation/`: evaluation sections of the description, rules, validity, verdicts, `eval.json`/`eval.md`.
+- `src/vtbench/report/`: the HTML report: data writer (`data.py`: reduction of the channels to time buckets),
+  charts of each algorithm (`channels.py`), the page (`static/`), uPlot vendored (`vendor/uplot/`, MIT, `SOURCE.txt`).
 - `docs/legacy_names.md`: codes of the old bench chain and their names here.
 
 Tests: `~/.venvs/vtbench/bin/python -m pytest -q`.

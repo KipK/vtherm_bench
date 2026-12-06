@@ -15,7 +15,9 @@ from vtbench.arms import BenchTrees
 from vtbench.arms.snapshot import Snapshot
 from vtbench.config import MachineConfig
 from vtbench.description import load_description
+from vtbench import runner as runner_module
 from vtbench.evaluation import evaluate, load_lot, parse_evaluation
+from vtbench.report import ReportBuilder, data_file_name
 from vtbench.runner import RunKey, run_set
 
 ARMS = Path(os.environ.get("VTBENCH_CACHE", Path.home() / ".cache" / "vtbench")) / "arms"
@@ -86,8 +88,13 @@ def test_runner_workers_resume_failure_and_evaluation(tmp_path):
     keys = [RunKey(a, c, s, 0.25) for a, c, s in description.run_keys()]
     out = tmp_path / "lot"
     messages: list[str] = []
+    live = ReportBuilder(description, out, folder / "report", source="lot", keys=description.run_keys(),
+                         seeds=list(description.seeds), cells=list(description.cells), duration_h=0.25,
+                         freeze={"freeze_id": "f1", "evaluation_id": "e1"})
+    live.install()
+    live.write_manifest()
     result = run_set(description, trees, config, keys, out, freeze_id="f1", evaluation_id="e1", jobs=2,
-                     report=messages.append)
+                     report=messages.append, on_event=live.on_event)
     assert sorted(result.done) == ["base/slow_room/seed_1", "base/slow_room/seed_2", "same/slow_room/seed_1"]
     assert [f["run"] for f in result.failed] == ["same/slow_room/seed_2"]
     failed = json.loads((out / "same/slow_room/seed_2/error.json").read_text())
@@ -97,8 +104,20 @@ def test_runner_workers_resume_failure_and_evaluation(tmp_path):
     assert record["arm_snapshot"]["key"] == snap.key
     metrics = json.loads((out / "base/slow_room/seed_1/metrics.json").read_text())
     assert metrics["evaluation_id"] == "e1" and metrics["metrics"]["local"] == {"seed": 1}
-    events = [json.loads(line)["event"] for line in (out / "progress.jsonl").read_text().splitlines()]
+    entries = [json.loads(line) for line in (out / "progress.jsonl").read_text().splitlines()]
+    events = [e["event"] for e in entries]
     assert events[0] == "start" and events[-1] == "end" and events.count("run_done") == 3
+    assert all(e["peak_rss_mb"] > 50 for e in entries if e["event"] == "run_done")
+    assert all(v > 50 for v in result.memory["peak_rss_mb"].values()) and result.stopped is None
+    # the live report followed the lot: a data file per finished run, the final state in the manifest
+    manifest = live.manifest()
+    assert manifest["progress"]["state"] == "finished" and manifest["progress"]["counts"]["done"] == 3
+    assert manifest["progress"]["counts"]["failed"] == 1
+    for rid in result.done:
+        arm, cell, seed = rid.split("/")
+        assert (folder / "report" / "data" / data_file_name(arm, cell, int(seed.split("_")[1]))).is_file()
+    assert "same" in manifest["provisional_rules"] and "speed" in manifest["provisional_rules"]["same"]
+    assert (folder / "report" / "index.html").is_file() and (folder / "report" / "data" / "manifest.js").is_file()
     # resume: the runs done are skipped, the failed one is tried again (and fails again)
     again = run_set(description, trees, config, keys, out, freeze_id="f1", evaluation_id="e1", jobs=2,
                     report=messages.append)
@@ -112,3 +131,28 @@ def test_runner_workers_resume_failure_and_evaluation(tmp_path):
     assert res["validity"]["status"] == "FAIL" and res["verdicts"]["same"] == "INVALID (validity)"
     row = res["rules"]["same"]["speed"]["rows"][0]
     assert row["reference"] == row["variant"] or row["variant"] is None
+
+
+@pytest.mark.skipif(_snapshot() is None or _api_root() is None, reason="no SmartPI or vtherm_api snapshot in the cache")
+def test_runner_stops_on_low_memory(tmp_path, monkeypatch):
+    """A memory floor above the machine's memory stops the lot at the first sample: no run is recorded."""
+    folder = tmp_path / "bench"
+    folder.mkdir()
+    (folder / "bench.yaml").write_text(BENCH.replace("duration_h: 0.25", "duration_h: 24"))
+    (folder / "metrics.py").write_text(BENCH_METRICS)
+    description = load_description(folder)
+    root = _snapshot()
+    snap = Snapshot(key=f"key-{root.name}", root=root, source="vtherm_smartpi", commit="c", patch_sha256=None,
+                    untracked_sha256=None, tree_sha256="t", file_count=0)
+    trees = BenchTrees(arms={"base": snap, "same": snap}, dependencies={},
+                       dependency_import_roots={"vtherm_api": _api_root()})
+    monkeypatch.setattr(runner_module, "MEMORY_WATCH_S", 0.2)
+    keys = [RunKey(a, c, s, 24) for a, c, s in description.run_keys()]
+    out = tmp_path / "lot"
+    result = run_set(description, trees, MachineConfig(cache_dir=tmp_path / "cache"), keys, out, freeze_id="f1",
+                     evaluation_id=None, jobs=2, report=lambda _m: None, min_free_mb=1e9)
+    assert result.stopped and "under the floor" in result.stopped
+    assert not result.done and not result.failed
+    assert not list(out.rglob("record.json"))
+    events = [json.loads(line)["event"] for line in (out / "progress.jsonl").read_text().splitlines()]
+    assert "memory_low" in events and events[-1] == "end"

@@ -16,6 +16,9 @@ from .description import DescriptionError, load_description
 from .freeze import check_freeze, read_freeze, write_freeze
 from .metrics import MissingChannel
 
+# Worker processes of a lot or a pilot, and the memory floor under which a lot stops (machine with 8 GB of RAM).
+DEFAULT_JOBS = 3
+DEFAULT_MIN_FREE_MB = 1500
 DEV_RUNS = "unfrozen"      # runs folder of the single runs made outside a frozen lot
 PILOT_RUNS = "pilot"       # runs folder of the pilot (outside the frozen lot)
 
@@ -117,6 +120,7 @@ def _lot_dir(config, description, freeze_id: str) -> Path:
 def cmd_pilot(args) -> int:
     """The pilot set of the description, outside the frozen lot (always run again)."""
     from .evaluation.spec import parse_evaluation
+    from .report import pilot_report
     from .runner import RunKey, run_set
 
     description = load_description(args.bench)
@@ -129,10 +133,13 @@ def cmd_pilot(args) -> int:
     hours = p.duration_h or description.duration_h
     keys = [RunKey(a, c, s, hours) for a in p.arms for s in p.seeds for c in p.cells]
     out = config.runs_dir / description.name / PILOT_RUNS
+    live = _live_report(pilot_report(description, out), resume=False)
     result = run_set(description, trees, config, keys, out, freeze_id=None, evaluation_id=None,
-                     jobs=args.jobs, resume=False, report=_print)
+                     jobs=args.jobs, resume=False, report=_print, on_event=live,
+                     min_free_mb=args.min_free_mb)
     _print(f"pilot: {len(result.done)} done, {len(result.failed)} failed in {result.wall_s} s -> {out}")
-    return 1 if result.failed else 0
+    _print_memory(result)
+    return 1 if result.failed or result.stopped else 0
 
 
 def cmd_lot(args) -> int:
@@ -140,6 +147,7 @@ def cmd_lot(args) -> int:
     import datetime as _dt
 
     from .evaluation.lot import write_json_atomic
+    from .report import lot_report
     from .runner import RunKey, run_set
 
     description = load_description(args.bench)
@@ -158,19 +166,72 @@ def cmd_lot(args) -> int:
     keys = [RunKey(a, c, s, description.duration_h) for a, c, s in description.run_keys()]
     started = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
     _print(f"lot {description.name}, freeze {fid}: {len(keys)} runs -> {out}")
+    live = _live_report(lot_report(description, out, read_freeze(description)))
     result = run_set(description, trees, config, keys, out, freeze_id=fid,
-                     evaluation_id=check.recorded_evaluation_id, jobs=args.jobs, report=_print)
+                     evaluation_id=check.recorded_evaluation_id, jobs=args.jobs, report=_print, on_event=live,
+                     min_free_mb=args.min_free_mb)
     after = check_freeze(description, trees)
     write_json_atomic(out / "lot.json", {
         "bench": description.name, "freeze_id": fid, "evaluation_id": check.recorded_evaluation_id,
         "started": started, "finished": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "wall_s": result.wall_s, "jobs": args.jobs, "runs": len(keys), "done": result.done, "skipped": result.skipped,
-        "failed": result.failed, "freeze_ok_after": after.ok, "freeze_differences_after": after.differences})
+        "failed": result.failed, "stopped": result.stopped, "interrupted": result.interrupted,
+        "memory": result.memory, "freeze_ok_after": after.ok, "freeze_differences_after": after.differences})
     _print(f"lot: {len(result.done)} done, {len(result.skipped)} skipped (already done), {len(result.failed)} failed "
            f"in {result.wall_s} s; freeze after the lot: {'ok' if after.ok else 'MISMATCH'}")
+    _print_memory(result)
     for line in after.differences:
         _print(f"  {line}")
-    return 0 if after.ok and not result.failed else 1
+    return 0 if after.ok and not result.failed and not result.stopped else 1
+
+
+def _live_report(builder, *, resume: bool = True):
+    """Install the report folder, show the runs already on disk (``resume``: a lot skips them) and return the
+    runner's progress listener."""
+    builder.install()
+    if resume:
+        builder.scan(force=False)
+    builder.write_manifest()
+    _print(f"report (live): {builder.out_dir / 'index.html'}")
+    return builder.on_event
+
+
+def _print_memory(result) -> None:
+    peaks = list(result.memory.get("peak_rss_mb", {}).values())
+    if peaks:
+        _print(f"memory: worker peak {max(peaks)} MB, all workers together at most "
+               f"{result.memory.get('max_workers_rss_mb')} MB, machine available at least "
+               f"{result.memory.get('min_available_mb')} MB")
+    if result.stopped:
+        _print(f"STOPPED: {result.stopped}; interrupted runs: {result.interrupted}")
+
+
+def cmd_report(args) -> int:
+    """Rebuild the HTML report from the run folders (no simulation): the lot of the recorded freeze, the pilot, or
+    the runs of ``--runs``."""
+    from .report import ReportBuilder, build_report, lot_report, pilot_report
+
+    description = load_description(args.bench)
+    config = load_config(args.config)
+    freeze = read_freeze(description)
+    if args.pilot:
+        if description.pilot is None:
+            raise DescriptionError("the description has no pilot section")
+        builder = pilot_report(description, config.runs_dir / description.name / PILOT_RUNS, out_dir=args.out)
+    elif args.runs is not None:
+        builder = ReportBuilder(description, args.runs, args.out or args.runs / "report", source="runs",
+                                keys=description.run_keys(), seeds=list(description.seeds),
+                                cells=list(description.cells), duration_h=description.duration_h)
+    elif freeze is not None:
+        builder = lot_report(description, _lot_dir(config, description, freeze["freeze_id"]), freeze,
+                             out_dir=args.out)
+    else:
+        raise DescriptionError("no freeze recorded: give --pilot or --runs DIR")
+    page = build_report(builder)
+    counts = builder.manifest()["progress"]["counts"]
+    _print(f"report of {builder.runs_dir}: {counts['done']} runs done, {counts['failed']} failed, "
+           f"{counts['pending'] + counts['interrupted']} not done -> {page}")
+    return 0
 
 
 def cmd_eval(args) -> int:
@@ -285,9 +346,16 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--materialise-store-writes", action="store_true",
                      help="audit: materialise every store write even without a restart event")
     pilot = bench_command("pilot", cmd_pilot, "run the pilot set (outside the frozen lot)")
-    pilot.add_argument("--jobs", type=int, default=3, help="worker processes (default 3)")
     lot = bench_command("lot", cmd_lot, "run the frozen lot (resumes: runs already done are skipped)")
-    lot.add_argument("--jobs", type=int, default=3, help="worker processes (default 3)")
+    for sub in (pilot, lot):
+        sub.add_argument("--jobs", type=int, default=DEFAULT_JOBS, help=f"worker processes (default {DEFAULT_JOBS})")
+        sub.add_argument("--min-free-mb", type=float, default=DEFAULT_MIN_FREE_MB,
+                         help=f"stop when the machine's available memory falls under this (default "
+                              f"{DEFAULT_MIN_FREE_MB:g}; 0: no limit)")
+    rep = bench_command("report", cmd_report, "rebuild the HTML report from the run data (no simulation)")
+    rep.add_argument("--pilot", action="store_true", help="the pilot runs (report_pilot/ of the bench)")
+    rep.add_argument("--runs", type=Path, default=None, help="another runs folder (report in <runs>/report)")
+    rep.add_argument("--out", type=Path, default=None, help="report folder (default: report/ of the bench)")
     ev = bench_command("eval", cmd_eval, "evaluate the lot into results/eval.json and eval.md")
     ev.add_argument("--runs", type=Path, default=None, help="runs folder (default: the lot of the recorded freeze)")
     ev.add_argument("--out", type=Path, default=None, help="output folder (default: results/ of the bench)")

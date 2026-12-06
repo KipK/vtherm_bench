@@ -81,6 +81,13 @@ rules:
 - Verdict per variant: `INVALID (validity)`, `NO VERDICT (precondition not met)`, `REJECTED (failing guards)`,
   `UNDETERMINED (...)`, `ADOPT (all rules pass)` or `NO GAIN (gains not reached)`. Adoption stays the owner's decision.
 
+## In the report
+
+While a lot runs, the HTML report (`AGENTS.md`, section "Report") applies the same rule code (`rules.py`) to the
+metric values of the runs done so far and shows the statuses as a provisional table: groups with missing seeds use the
+seeds present, and validity, precondition and bench tables are not computed. The verdict comes only from
+`vtbench eval`; the page shows it once `results/eval.json` belongs to the same freeze (`vtbench report` refreshes it).
+
 ## Acceptance
 
 `bench_work/slow_room_b_episode_cut` reproduces the evaluation of the old bench it was ported from: every value of
