@@ -119,6 +119,7 @@ the setpoint changes, the service calls, and the sensor sample last.
 - `src/vtbench/report/`: the HTML report: data writer (`data.py`: reduction of the channels to time buckets),
   charts of each algorithm (`channels.py`), the page (`static/`), uPlot vendored (`vendor/uplot/`, MIT, `SOURCE.txt`).
 - `docs/legacy_names.md`: codes of the old bench chain and their names here.
+- `docs/validation.md`: how the engine was checked against the old bench chain (bit-identity results).
 
 Tests: `<venv>/bin/python -m pytest -q`.
 
