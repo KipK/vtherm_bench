@@ -7,7 +7,8 @@
   the tool (without the modules of the other algorithm adapters) and the Python environment. Its hash is the freeze id, which names the run data: a lot skips the runs
   already recorded under it.
 - ``evaluation``: what can change the evaluation of the same runs: the evaluation sections of the description, the
-  bench's ``metrics.py`` and the metric and evaluation code of the tool. Its hash is the evaluation id.
+  bench's ``metrics.py``, its ``references.json`` (reference values measured by ``vtbench reference``) and the metric
+  and evaluation code of the tool. Its hash is the evaluation id.
 
 Besides, the record holds the hash of the whole description file and of the whole tool source: any change of them
 needs a refreeze before a lot. A lot runs only when a fresh computation equals the recorded freeze, and the check is
@@ -33,8 +34,9 @@ FREEZE_FILE_NAME = "freeze.json"
 KEY_PACKAGES = ("numpy", "scipy", "homeassistant")
 # Parts of the tool source (relative to the package root) that compute metrics and verdicts: they never change a run.
 EVALUATION_CODE = ("metrics/", "evaluation/")
-# Parts of the tool source that change neither a run nor an evaluation (command line, reports, checks).
-OTHER_CODE = ("cli.py", "freeze.py", "trace_diff.py", "report/")
+# Parts of the tool source that change neither a run nor an evaluation (command line, reports, checks, the reference
+# measurement: its values enter the evaluation through the bench's references.json).
+OTHER_CODE = ("cli.py", "freeze.py", "trace_diff.py", "report/", "reference.py")
 CATALOG_KINDS = (("plants", "plant"), ("emitters", "emitter"), ("sensors", "sensor"), ("actuators", "actuator"))
 
 
@@ -104,7 +106,13 @@ def catalog_record(description: BenchDescription) -> dict:
 
 
 def compute_freeze(description: BenchDescription, trees: BenchTrees) -> dict:
+    from .reference import REFERENCES_FILE
+
     metrics_file = description.bench_metrics_file
+    references_file = description.folder / REFERENCES_FILE
+    bench_files = {metrics_file.name: sha256_file(metrics_file)} if metrics_file else {}
+    if references_file.is_file():
+        bench_files[REFERENCES_FILE] = sha256_file(references_file)
     return {
         "bench": description.name,
         "description_sha256": sha256_file(description.path),
@@ -121,7 +129,7 @@ def compute_freeze(description: BenchDescription, trees: BenchTrees) -> dict:
         },
         "evaluation": {
             "description_sha256": sha256_json(description.evaluation_data),
-            "bench_files": {metrics_file.name: sha256_file(metrics_file)} if metrics_file else {},
+            "bench_files": bench_files,
             "evaluation_code": evaluation_code_record(),
         },
     }

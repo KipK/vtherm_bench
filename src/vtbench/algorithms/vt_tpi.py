@@ -22,6 +22,13 @@ Services of the timed events: ``start_auto_tpi_learning`` (data ``reinitialise``
 Probes (read only): one row per calculation (applied and learned coefficients, counters, session state), one row per
 cycle end after the learning callbacks (learning status), the configuration entry writes, the service calls of the
 product, and reference coefficients of the plant (``docs/vt_tpi_adapter.md``).
+
+Kint window observer (option ``kint_window_observer``, used by ``vtbench reference``): a second ``AutoTpiManager`` of the
+arm, in a learning session from the start of the run, fed with exactly the calls the thermostat's own manager receives
+(``update`` arguments, cycle start and end callbacks), whose coefficients are never applied and which writes no
+configuration and sends no notification. Its Kint windows are the windows VT's learning would open and close on the
+same room trajectory (the window logic does not read Kint), so the regulation keeps the configured Kint while the
+windows are measured. Each closed window is recorded with the ratio VT computes from it (``record.probes.kint_windows``).
 """
 
 from __future__ import annotations
@@ -40,7 +47,7 @@ if TYPE_CHECKING:  # pragma: no cover
 VT_PACKAGE = "custom_components.versatile_thermostat"
 HANDLER_PRODUCT = "product"
 
-OPTIONS: dict[str, Any] = {"name": "vtbench", "config": {}}
+OPTIONS: dict[str, Any] = {"name": "vtbench", "config": {}, "kint_window_observer": False}
 REQUIRED_CONFIG = ("tpi_coef_int", "tpi_coef_ext")
 # VT configuration keys the bench sets from the cell (actuator) and the adapter; never options.
 OWNED_CONFIG = ("proportional_function", "cycle_min", "minimal_activation_delay", "minimal_deactivation_delay")
@@ -58,6 +65,14 @@ CALC_FIELDS = (
 )
 CYCLE_END_FIELDS = ("t", "realised_power", "learning_active", "kint_learned", "kext_learned", "kint_windows",
                     "kext_samples", "status")
+# One row per Kint window closed by the observer (times in s from the start, temperatures in C, rates in C/h):
+# start and end values read from the observer's window state, the ratio recomputed as the arm's
+# ``_learn_kint_from_window`` computes it (``ratio``: target rate / rate; ``ratio_bounded``: within the arm's maximum
+# step), and the observer's Kint before and after the window (its step shows the product used the same ratio).
+KINT_WINDOW_FIELDS = ("t_start", "t_end", "start_temp", "end_temp", "setpoint", "elapsed_min", "planned_min",
+                      "mean_gap", "rate", "target_rate", "ratio", "ratio_bounded", "kint_before", "kint_after",
+                      "outcome")
+OBSERVER_SUFFIX = "_kint_window_observer"
 
 
 def _f(x) -> float:
@@ -171,6 +186,10 @@ class VtTpiHandler(ProductHandlerDriver):
             runtime_class=TpiThermostatRuntime)
         self._cycle_end_rows: list[list] = []
         self._service_rows: list[list] = []
+        self._observe_windows = bool(options["kint_window_observer"])
+        self.observer = None
+        self._window_rows: list[list] = []
+        self._observer_last: tuple | None = None      # (window start, Kint windows counter, Kint) at the last cycle end
 
     # -- probes ----------------------------------------------------------------------------------------------------
     @property
@@ -194,6 +213,9 @@ class VtTpiHandler(ProductHandlerDriver):
         recorder.probes["cycle_end_fields"] = list(CYCLE_END_FIELDS)
         recorder.probes["cycle_ends"] = self._cycle_end_rows
         recorder.probes["service_calls"] = self._service_rows      # timed events of the cell: [t, service, data]
+        if self._observe_windows:
+            recorder.probes["kint_window_fields"] = list(KINT_WINDOW_FIELDS)
+            recorder.probes["kint_windows"] = self._window_rows
         inner_calculate = algo.calculate
 
         def calculate(*args, **kwargs):
@@ -215,6 +237,8 @@ class VtTpiHandler(ProductHandlerDriver):
 
     def after_scheduler_ready(self) -> None:
         """After the handler's own cycle end callback (the learning), a read-only row of the learning state."""
+        if self._observe_windows:
+            self._start_window_observer()
 
         async def on_cycle_end(e_eff=None, **_kw):
             m = self.manager
@@ -222,8 +246,85 @@ class VtTpiHandler(ProductHandlerDriver):
             self._cycle_end_rows.append([
                 float(self.sim.clock.t), _f(e_eff), bool(m is not None and m.learning_active), kint_l, kext_l,
                 windows, samples, None if m is None else str(m.state.last_learning_status)])
+            if self.observer is not None:
+                self._observe_window()
 
         self.runtime.cycle_scheduler.register_cycle_end_callback(on_cycle_end)
+
+    # -- Kint window observer --------------------------------------------------------------------------------------
+    def _start_window_observer(self) -> None:
+        """A second manager of the arm, built as ``TPIHandler.init_algorithm`` builds the thermostat's, fed with the
+        same calls, in a learning session from now; its coefficients are never applied."""
+        from custom_components.versatile_thermostat import const as vt_const
+        from custom_components.versatile_thermostat.auto_tpi_manager import AutoTpiManager
+
+        from ..simulation.clock import run_coroutine
+
+        m, rt = self.manager, self.runtime
+        if m is None:
+            raise RuntimeError("the TPI handler built no auto-TPI manager: no Kint window to observe")
+        entry = rt.entry_infos
+        unique_id = f"{self._name}{OBSERVER_SUFFIX}"
+        observer = self.observer = AutoTpiManager(
+            self.hass, SimConfigEntry(domain=vt_const.DOMAIN, data=dict(entry), unique_id=unique_id,
+                                      entry_id=unique_id, title=unique_id),
+            unique_id, unique_id, rt.cycle_min, coef_int=rt.tpi_coef_int, coef_ext=rt.tpi_coef_ext,
+            heater_heating_time=entry.get(vt_const.CONF_AUTO_TPI_HEATER_HEATING_TIME, 5),
+            continuous_kext=entry.get(vt_const.CONF_AUTO_TPI_CONTINUOUS_KEXT, False))
+        # The observer's learned values go nowhere: no configuration write, no notification (VT's own switches).
+        observer._enable_update_config = False
+        observer._enable_notification = False
+        inner_update = m.update
+
+        async def update(*args, **kwargs):
+            out = await inner_update(*args, **kwargs)
+            await observer.update(*args, **kwargs)
+            return out
+
+        m.update = update
+        scheduler = rt.cycle_scheduler
+        scheduler.register_cycle_start_callback(observer.on_cycle_started)
+        scheduler.register_cycle_end_callback(observer.on_cycle_completed)
+        run_coroutine(observer.start_learning(reset_data=True))
+        self._observer_last = self._observer_state()
+
+    def _observer_state(self) -> tuple:
+        o = self.observer
+        return (o._kint_window_start, int(o.state.coeff_indoor_autolearn), float(o.state.coeff_indoor_heat))
+
+    def _observe_window(self) -> None:
+        """At a cycle end, after the observer's own processing: record the window it closed, if any."""
+        from custom_components.versatile_thermostat import auto_tpi_manager as vt_manager
+
+        from ..simulation.clock import WALL_ORIGIN
+
+        o = self.observer
+        previous, count, kint = self._observer_last
+        current = self._observer_state()
+        self._observer_last = current
+        if previous is None or current[0] is previous:
+            return
+        learned = current[1] > count
+        crossed = not learned and str(o.state.last_learning_status) == "kint_window_crossed_setpoint"
+        if not (learned or crossed):
+            return                      # closed without learning (saturated or invalid cycle): VT drops it
+        start_dt, start_temp, planned_min = previous
+        t_end = float(self.sim.clock.t)
+        t_start = start_dt.timestamp() - WALL_ORIGIN
+        end_temp, target = float(o._current_temp_in), float(o._current_target_temp)
+        elapsed_min = (t_end - t_start) / 60.0
+        # As the arm's _learn_kint_from_window (heating): mean gap, rates, ratio and its bounds.
+        cool = o.state.last_state == "cool"
+        mean_gap = ((start_temp + end_temp) / 2.0 - target) if cool else (target - (start_temp + end_temp) / 2.0)
+        rate = ((start_temp - end_temp) if cool else (end_temp - start_temp)) / (elapsed_min / 60.0)
+        target_rate = mean_gap / (o.closed_loop_time_min / 60.0)
+        max_step = float(vt_manager.KINT_MAX_STEP)
+        ratio = target_rate / rate if rate > 0 else float("inf")
+        bounded = min(max_step, max(1.0 / max_step, ratio if rate > 0 else max_step))
+        self._window_rows.append([
+            t_start, t_end, float(start_temp), end_temp, target, elapsed_min, float(planned_min), mean_gap, rate,
+            target_rate, ratio if rate > 0 else None, bounded, kint, current[2],
+            "learned" if learned else "crossed_setpoint"])
 
     # -- services --------------------------------------------------------------------------------------------------
     def call_service(self, service: str, data: dict) -> None:
@@ -283,10 +384,18 @@ class VtTpiHandler(ProductHandlerDriver):
                 "a_per_h": a_per_h,
             },
             "status_counts": dict(sorted(status_counts.items())),
+            **({"kint_window_observer": self._observer_summary()} if self.observer is not None else {}),
             "config_entry_writes": writes,
             "product_service_calls": self.hass.services.calls,
             "runtime": self.runtime_summary(),
         }
+
+    def _observer_summary(self) -> dict:
+        o = self.observer
+        outcomes = [row[-1] for row in self._window_rows]
+        return {"learning_active": bool(o.learning_active), "kint": float(o.state.coeff_indoor_heat),
+                "windows_learned": outcomes.count("learned"), "windows_crossed": outcomes.count("crossed_setpoint"),
+                "closed_loop_time_min": float(o.closed_loop_time_min)}
 
     def _config_value(self, key: str):
         entry = self.hass.config_entries.async_get_entry(self._name)

@@ -44,6 +44,9 @@ vtbench lot <bench> [--jobs 3]  # run the frozen lot (refuses on a freeze mismat
 vtbench eval <bench>            # evaluate the lot: results/eval.json and results/eval.md in the bench folder
 vtbench report <bench> [--pilot | --runs DIR] [--out DIR]
                                 # rebuild the HTML report from the run data (no simulation)
+vtbench reference <bench> [--cell C] [--jobs 2]
+                                # measure the reference values of the cells (vt_tpi: Kint references) by short
+                                # simulations into <bench>/references.json (part of the evaluation freeze)
 vtbench clean <bench> [--all]   # remove the pilot and the run data of other freezes (--all: everything;
                                 # without a freeze it refuses unless --all)
 vtbench run <bench> --arm A --cell C --seed N [--hours H] [--out DIR]

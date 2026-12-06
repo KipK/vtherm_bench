@@ -121,3 +121,50 @@ def test_tpi_handler_and_auto_tpi_run_as_vt_drives_them(arm, tmp_path):
     assert "unknown VT configuration keys ['no_such_key']" in errors["unknown"]
     assert "['cycle_min'] are set by the cell's actuator" in errors["owned"]
     assert "['tpi_coef_ext'] are required" in errors["missing"]
+
+
+OBSERVER_SCRIPT = """\
+import dataclasses, json, sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from pathlib import Path
+from vtbench.algorithms import get_adapter
+from vtbench.description import load_description
+from vtbench.description.cells import run_spec
+from vtbench.simulation.run import Simulation
+description = load_description(Path(sys.argv[3]))
+spec = run_spec(description, "arm", "slow_room", 2701, 27.0)
+options = dict(spec.algorithm_options)
+options.update(config={**options["config"], "tpi_coef_ext": 0.0127, "auto_tpi_mode": False}, kint_window_observer=True)
+spec = dataclasses.replace(spec, events=(), algorithm_options=options)
+sim = Simulation(spec, get_adapter("vt_tpi"))
+record = sim.run()
+print(json.dumps({"algorithm": record["algorithm"], "probes": record["probes"],
+                  "kint_applied": sorted(set(r[6] for r in sim.recorder.calc_rows))}, default=str))
+"""
+
+
+@pytest.mark.skipif(not _snapshots() or _api_root() is None, reason="no VT or vtherm_api snapshot in the cache")
+@pytest.mark.parametrize("arm", _snapshots()[-1:], ids=lambda p: p.name)
+def test_kint_window_observer_measures_windows_with_kint_held(arm, tmp_path):
+    (tmp_path / "bench.yaml").write_text(BENCH.replace('{at: "08:00", c: 19.0}', '{at: "22:00", c: 18.0}'))
+    env = {**os.environ, "OMP_NUM_THREADS": "1"}
+    out = subprocess.run([sys.executable, "-c", OBSERVER_SCRIPT, str(arm), str(_api_root()), str(tmp_path)],
+                         capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr[-3000:]
+    result = json.loads(out.stdout.strip().splitlines()[-1])
+    algo, probes = result["algorithm"], result["probes"]
+    # the regulation keeps the configured Kint; the thermostat's own manager is not learning
+    assert result["kint_applied"] == [0.6] and not algo["final"]["learning_active"]
+    assert algo["config_entry_writes"] == [] and algo["product_service_calls"] == []
+    observer = algo["kint_window_observer"]
+    assert observer["learning_active"] and observer["closed_loop_time_min"] == 30.0
+    fields = probes["kint_window_fields"]
+    windows = [dict(zip(fields, row)) for row in probes["kint_windows"]]
+    learned = [w for w in windows if w["outcome"] == "learned"]
+    # the morning rise at 24 h (06:00 of the second day) gives windows; their ratio is the one the observer applied to its own Kint
+    assert learned and observer["windows_learned"] == len(learned)
+    assert all(24.0 < w["t_start"] / 3600.0 < 27.0 for w in learned)
+    for w in learned:
+        assert abs(w["kint_after"] / w["kint_before"] - w["ratio_bounded"]) < 1e-9
+        assert abs(w["ratio"] - w["target_rate"] / w["rate"]) < 1e-12
+    assert learned[0]["kint_before"] == 0.6

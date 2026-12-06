@@ -25,7 +25,9 @@ def run_dir(lot_dir: Path, arm: str, cell: str, seed: int) -> Path:
 
 
 def compute_run_metrics(run: RunData, spec: EvaluationSpec) -> dict[str, dict]:
-    """Every metric instance of the bench on one run, in declaration order (a later one may read an earlier one)."""
+    """Every metric instance of the bench on one run, in declaration order (a later one may read an earlier one).
+    The run reads the reference values of its cell (``reference.*`` channels)."""
+    run.references = dict(spec.references.get(run.cell, {}))
     out: dict[str, dict] = {}
     for instance in spec.metrics.values():
         function = spec.registry.metrics[instance.function]

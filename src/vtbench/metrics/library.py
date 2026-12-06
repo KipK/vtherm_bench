@@ -202,27 +202,53 @@ def settled_regulation(run: RunData, **params: Any) -> dict:
 
 
 # -- coefficient tracking ----------------------------------------------------------------------------------------------
+# Default reference of a tracked coefficient, and the other references reported beside it (name -> channel).
+TRACKING_REFERENCES = {
+    "calc.kext": ("record.algorithm.reference.kext", {}),
+    "calc.kint": ("reference.kint_fixed_point", {"best_regulation": "reference.kint_best_regulation",
+                                                 "analytic": "record.algorithm.reference.kint"}),
+}
+
+
+def _tracking_references(p: dict) -> tuple[str, dict]:
+    channel = p.get("channel", "calc.kext")
+    default, others = TRACKING_REFERENCES.get(channel, ("record.algorithm.reference.kext", {}))
+    reference = p.get("reference") or default
+    others = p["others"] if p.get("others") is not None else ({} if p.get("reference") else others)
+    return reference, dict(others)
+
+
 def _tracking_requires(p: dict) -> list[str]:
-    return ["calc.t", p.get("channel", "calc.kext"), p.get("reference", "record.algorithm.reference.kext")]
+    reference, others = _tracking_references(p)
+    return ["calc.t", p.get("channel", "calc.kext"), reference, *others.values()]
 
 
-@metric("coefficient_tracking", requires=_tracking_requires)
-def coefficient_tracking(run: RunData, *, channel: str = "calc.kext",
-                         reference: str = "record.algorithm.reference.kext", band: float = 0.20, from_h: float = 0.0,
-                         to_h: float | None = None, step_s: float = 60.0) -> dict:
-    """A coefficient used by the algorithm (calculation ``channel``) against a reference value of the run (record
-    path ``reference``), on a grid from ``from_h`` to ``to_h`` (zero-order hold): ratio = value / reference.
-    ``settle_h``: hours from ``from_h`` to the start of the last stretch within 1 +- ``band`` that lasts to the end
-    of the window (0 when the ratio never leaves the band; None when it is outside at the end), ``settle_censored_h``
-    (the window length instead of None); ``min_ratio``, ``max_ratio``, ``final_ratio``; ``abs_rel_mean`` (time-averaged
-    |ratio - 1|)."""
-    t = run.channel("calc.t")
-    values = run.channel(channel)
+def _ratio_on_grid(run: RunData, channel: str, reference: str, grid: np.ndarray) -> np.ndarray:
     ref = run.channel(reference)
     if ref is None or not float(ref):
         raise ValueError(f"run {run.run_id}: reference {reference} is {ref!r}")
+    return hold_on_grid(run.channel("calc.t"), run.channel(channel), grid) / float(ref)
+
+
+@metric("coefficient_tracking", requires=_tracking_requires)
+def coefficient_tracking(run: RunData, *, channel: str = "calc.kext", reference: str | None = None,
+                         others: dict | None = None, band: float = 0.20, from_h: float = 0.0,
+                         to_h: float | None = None, step_s: float = 60.0) -> dict:
+    """A coefficient used by the algorithm (calculation ``channel``) against a reference value (channel ``reference``:
+    a record path or a bench reference), on a grid from ``from_h`` to ``to_h`` (zero-order hold): ratio = value /
+    reference. ``settle_h``: hours from ``from_h`` to the start of the last stretch within 1 +- ``band`` that lasts to
+    the end of the window (0 when the ratio never leaves the band; None when it is outside at the end),
+    ``settle_censored_h`` (the window length instead of None); ``min_ratio``, ``max_ratio``, ``final_ratio``;
+    ``abs_rel_mean`` (time-averaged |ratio - 1|); ``reference`` (the value used).
+
+    Defaults: ``calc.kext`` against ``record.algorithm.reference.kext`` (the plant's Kext); ``calc.kint`` against
+    ``reference.kint_fixed_point`` (the fixed point of the arm's Kint learning on the plant, measured by ``vtbench
+    reference``), with ``others`` = ``best_regulation`` (``reference.kint_best_regulation``) and ``analytic``
+    (``record.algorithm.reference.kint``). Each other reference ``<name>`` adds ``reference_<name>``,
+    ``final_ratio_<name>`` and ``abs_rel_mean_<name>``. Giving ``reference`` drops the default others."""
+    reference, others = _tracking_references({"channel": channel, "reference": reference, "others": others})
     grid = np.arange(float(from_h) * HOUR_S, _end_h(run, to_h) * HOUR_S, float(step_s))
-    ratio = hold_on_grid(t, values, grid) / float(ref)
+    ratio = _ratio_on_grid(run, channel, reference, grid)
     inside = np.abs(ratio - 1.0) <= float(band)
     window_h = (float(len(grid)) * float(step_s)) / HOUR_S
     if not inside[-1]:
@@ -230,12 +256,18 @@ def coefficient_tracking(run: RunData, *, channel: str = "calc.kext",
     else:
         outside = np.flatnonzero(~inside)
         settle_h = 0.0 if not len(outside) else float(grid[outside[-1] + 1] / HOUR_S - float(from_h))
-    return {
+    out = {
         "settle_h": settle_h,
         "settle_censored_h": window_h if settle_h is None else settle_h,
         "min_ratio": float(np.min(ratio)), "max_ratio": float(np.max(ratio)), "final_ratio": float(ratio[-1]),
         "abs_rel_mean": float(np.mean(np.abs(ratio - 1.0))),
+        "reference": float(run.channel(reference)),
     }
+    for name, path in others.items():
+        other = _ratio_on_grid(run, channel, path, grid)
+        out.update({f"reference_{name}": float(run.channel(path)), f"final_ratio_{name}": float(other[-1]),
+                    f"abs_rel_mean_{name}": float(np.mean(np.abs(other - 1.0)))})
+    return out
 
 
 # -- comfort grid B ----------------------------------------------------------------------------------------------------

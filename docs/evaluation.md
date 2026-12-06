@@ -18,7 +18,9 @@ Each function returns named values for one run; a value is referred to as `<inst
 (`b_accuracy.abs_rel_mean`). The worker computes them at the end of each run (`metrics.json`, tagged with the
 evaluation id); `eval` computes them again from the traces when the evaluation inputs changed (`--recompute`: always).
 Each function declares the channels it reads (`src/vtbench/metrics/run_data.py`: `grid.*`, `calc.*`, `state.*`,
-`record.*`); a channel that was not recorded is an error, never a NaN.
+`record.*`, `reference.*`); a channel that was not recorded is an error, never a NaN. `reference.<name>`: a value of
+the bench's `references.json` for the run's cell (written by `vtbench reference`; hashed in the evaluation part of the
+freeze, so new reference values keep the runs and change the evaluation id).
 
 Library (`src/vtbench/metrics/library.py`):
 
@@ -29,7 +31,7 @@ Library (`src/vtbench/metrics/library.py`):
 | `learning_timings` | hours to the first published learned value, to the end of the learning stage, to the first published response model (channel given by the bench); censored versions (never = run duration) |
 | `settled_regulation` | settled windows after setpoint changes: \|mean error\|, mean error, RMS, peak to peak, shell share, swing, slow crossings, command spread, Ki x integral drift (median over the windows), window count. Params for algorithms without these notions: `deadband` (record path or a number), `stage_end` (record path, or null: windows from `from_h`), `integral_terms: false` (Ki x integral values None) |
 | `comfort_grid_b` | in a time window: mean overshoot of the setpoint rises, steady error, median lateness, cut undershoot after guard cuts (`cut_state: null`: no cut values) |
-| `coefficient_tracking` | an applied or learned coefficient (`channel`, e.g. `calc.kext`) against a reference value of the record (`reference`, e.g. `record.algorithm.reference.kext`): hours until it stays within `band` (default 20 %) of the reference (`settle_h`, None if outside at the end; `settle_censored_h` = run length then), min, max and final ratio, time-averaged \|ratio - 1\| (`abs_rel_mean`) |
+| `coefficient_tracking` | an applied or learned coefficient (`channel`, e.g. `calc.kext`) against a reference value (`reference`: a record path or a bench reference; defaults: `calc.kext` against `record.algorithm.reference.kext`, `calc.kint` against `reference.kint_fixed_point`): hours until it stays within `band` (default 20 %) of the reference (`settle_h`, None if outside at the end; `settle_censored_h` = run length then), min, max and final ratio, time-averaged \|ratio - 1\| (`abs_rel_mean`), the reference value; `others` (`{name: channel}`, default for `calc.kint`: `best_regulation`, `analytic`) add `reference_<name>`, `final_ratio_<name>`, `abs_rel_mean_<name>` |
 | `b_episode_counters` | passive (b) episodes of an estimator that logs them: windows seen and dropped, shares |
 | `pulse_comfort` | measurement pulses: count, depth above and below the setpoint, minutes above setpoint + 0.3 C (probe `pulses`, recorded by the benches that need it) |
 | `calibration_outcome` | calibration request: duration, outcome, pulses, what was applied (probe `calibration`, idem) |

@@ -52,6 +52,7 @@ which the learning sees as a short cycle).
 algorithm: vt_tpi
 algorithm_options:
   name: vtbench                       # thermostat name and unique id (default vtbench)
+  kint_window_observer: false         # true: observe VT's Kint windows with Kint held (used by vtbench reference)
   config: {tpi_coef_int: 0.6, auto_tpi_mode: true, heater_heating_time: 5}
 arms:
   weighted: {ref: <commit>, options: {config: {auto_tpi_kext_start_weight: 2}}}
@@ -69,6 +70,8 @@ configured coefficients) and `stop_auto_tpi_learning`. Auto-TPI must be enabled 
 
 ## Probes
 
+- with `kint_window_observer: true` (reference runs): `record.probes.kint_windows` (one row per window the observer
+  closed, fields in `kint_window_fields`) and `record.algorithm.kint_window_observer` (its session state, Kint, counts);
 - per calculation (`calc.*`): `t, air, published, setpoint, outdoor, on_percent, kint, kext` (applied by the
   algorithm), `learning_active`, `kint_learned, kext_learned` (the manager's state for the current mode),
   `kint_windows, kext_samples` (its counters), `total_cycles`;
@@ -80,21 +83,83 @@ configured coefficients) and `stop_auto_tpi_learning`. Auto-TPI must be enabled 
   `config_entry_writes` (`[t, entry, part, {key: value}]`), `product_service_calls`, `runtime` (tasks, store
   writes, bus events, issues), and `reference`.
 
-## Reference coefficients (`record.algorithm.reference`)
+## Reference coefficients
+
+Recorded by every run (`record.algorithm.reference`):
 
 - `kext`: steady loss conductance of the room divided by the heater power (`b / a` of the plant truth). With it the
   TPI command holds the setpoint without static error: at the setpoint the command is `Kext x (setpoint - outdoor)`,
   which equals the losses over the power. Exact for the one-node and two-node rooms of the catalog at steady state.
-- `kint`: the fixed point of the arm's Kint rule, `1 / (a x T_cl)`, with `a` the heating rate of the air node at full
-  power (C/h) and `T_cl` the arm's closed-loop time (`closed_loop_time_min` of the manager, from
-  `heater_heating_time` and the cycle). The rule assumes a first-order room; in a two-node room the air also loses heat
-  to the mass during a Kint window, so the learned Kint may settle away from this value: treat it as an order of
-  magnitude, not a truth.
+- `kint`: the analytic fixed point of the arm's Kint rule, `1 / (a x T_cl)`, with `a` the heating rate of the air node
+  at full power (C/h) and `T_cl` the arm's closed-loop time (`closed_loop_time_min` of the manager, from
+  `heater_heating_time` and the cycle). The rule assumes a first-order room whose losses Kext cancels exactly; in a
+  two-node room with emitter lag a window sees an effective capacity that depends on its duration, so this is an
+  indicator only.
 
-Metric for both: `coefficient_tracking` (`docs/evaluation.md`): settle time within +-20 %, min and max ratio, final
-ratio, time-averaged |ratio - 1|. Regulation: `settled_regulation` with `deadband: <number>`, `stage_end: null`,
-`integral_terms: false`, and `comfort_grid_b` with `cut_state: null` (TPI has no deadband, learning stage, integral or
-guard cut).
+### Kint references (`vtbench reference <bench>`, `references.json`)
+
+Measured per cell by short simulations of the cell's plant (`src/vtbench/reference.py`), written to
+`<bench>/references.json` (part of the evaluation freeze: new values keep the runs, change the evaluation id) and read
+by the metrics as `reference.<name>`:
+
+- `kint_fixed_point` (reference 1, judges the learning): the Kint at which the median ratio of VT's Kint windows,
+  as VT computes it (`target_rate / rate`), equals 1 on the simulated plant with that Kint held fixed.
+- `kint_best_regulation` (reference 2, judges the target closed-loop time): over a sweep of Kint (factors 0.354 to 4
+  of reference 1, extended by a factor sqrt(2) up to twice when the best is at an end), the Kint with the smallest
+  `comfort_grid_b.lateness_min` among those whose `overshoot` is at most 0.15 C, ties broken by `settled_regulation.rms`.
+  `references.json` keeps the whole curve (lateness, overshoot, RMS, steady error, median window ratio per Kint).
+- `kint_analytic` (`1 / (a x T_cl)`) and `kint_analytic_window` (the same with the effective rate of the plant over
+  the median window duration: air rise after a full-power step held that long, emitter delay and lags and heat to the
+  mass included, divided by the duration; exact linear solution of the plant), reported only.
+- `kext_plant`: `b / a`, the Kext of every reference run.
+
+Every reference run is the cell with the reference arm's tree (`--arm`), auto-TPI off (`auto_tpi_mode: false`, the
+cell's events dropped), `tpi_coef_int` = the Kint under test, `tpi_coef_ext` = `kext_plant`, the cell's setpoint
+program and outdoor value, 120 h (four morning rises of a day program starting at 06:00), the bench's seeds (one run
+per seed, windows pooled). Its cell name is `kint_reference` (noise stream from the seed only), so cells with the same
+physics and options share one study (the study key hashes the run inputs, the seeds, the search settings, a method
+version, the snapshots, the simulation code and the environment). Each run is a process of its own and is cached by
+its run key in `<cache>/references/runs/<run key>/`; a run whose process dies is recorded with its exit code and
+stops the command after the batch; the command resumes from the cached runs.
+
+How reference 1 holds Kint while measuring windows (option `kint_window_observer: true` of the adapter):
+
+- Real VT code: the window logic is the arm's own `AutoTpiManager` (`_process_kint_window`, `_kint_window_duration`,
+  the saturated-rise tracking, `update`, `on_cycle_started`, `on_cycle_completed`, `start_learning`). The adapter builds
+  a second manager of the arm (the observer) with the thermostat's configuration, starts its learning session at the
+  start of the run (`start_learning(reset_data=True)`), and feeds it exactly the calls the thermostat's own manager
+  receives: the arguments of each `update` (the thermostat manager's `update` is wrapped: it runs unchanged, then the
+  same arguments go to the observer) and the cycle start and end callbacks of the scheduler, registered after the
+  handler's. Its configuration writes and notifications are off through VT's own switches
+  (`_enable_update_config`, `_enable_notification`); no coefficient-written callback is set, so its learned values
+  never reach the regulation.
+- Why the windows are VT's: the window logic reads the room temperature, the setpoint, the cycle power and the clock,
+  never Kint, so the observer opens and closes the windows VT's learning would on the same room trajectory; the
+  regulation keeps the configured Kint (checked: the applied Kint is constant; the thermostat's own manager never
+  learns). The observer's own Kint moves (it learns), which changes nothing but its counters; a session that would end
+  (15 windows and 50 Kext samples) would stop the windows, which 120 h runs do not reach (recorded as
+  `observer_session_ended`).
+- The bench's own part: at each cycle end (after the observer's callback) it reads the observer's window state
+  (`_kint_window_start`: start time, room temperature, planned duration; the Kint window counter; the room temperature
+  and setpoint it holds) and, when a window was used for learning, records start and end values and recomputes the
+  ratio with the arm's formula (mean gap / T_cl over the measured rate; `KINT_MAX_STEP` of the arm for the bounded
+  ratio): `record.probes.kint_windows` (`kint_window_fields`). Check: the observer's Kint step over each window equals
+  the recomputed bounded ratio (`product_step_check` in `references.json`, 0 within rounding). Windows the arm does not
+  learn from (crossed setpoint, closed by a saturated or invalid cycle) are not in the median (the crossed ones are
+  counted).
+- The search: median of the pooled raw ratios per Kint (a window whose room did not rise counts as an infinite ratio;
+  a Kint without any learned window counts as too high: the power stays saturated until the room is too close for a
+  window); from the analytic value, steps of a factor 2 until the median changes side of 1, bisection on log Kint, then
+  one run at the log-linear interpolation of the last bracket: 8 Kint values at most. `references.json` keeps every
+  evaluated Kint with the spread of its ratios (min, quartiles, max, count) and the windows (seed, start, duration,
+  temperatures, ratio).
+
+Metric: `coefficient_tracking` (`docs/evaluation.md`): settle time within +-20 %, min and max ratio, final ratio,
+time-averaged |ratio - 1|. For `calc.kint` its default reference is `reference.kint_fixed_point`, and it reports the
+final ratio and the mean |ratio - 1| against `kint_best_regulation` and the analytic value too; without
+`references.json` the metric fails (missing channel). Regulation: `settled_regulation` with `deadband: <number>`,
+`stage_end: null`, `integral_terms: false`, and `comfort_grid_b` with `cut_state: null` (TPI has no deadband,
+learning stage, integral or guard cut).
 
 ## Identity check of an option's neutral value
 

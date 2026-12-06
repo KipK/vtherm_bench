@@ -156,3 +156,33 @@ def test_runner_stops_on_low_memory(tmp_path, monkeypatch):
     assert not list(out.rglob("record.json"))
     events = [json.loads(line)["event"] for line in (out / "progress.jsonl").read_text().splitlines()]
     assert "memory_low" in events and events[-1] == "end"
+
+
+@pytest.mark.skipif(_snapshot() is None or _api_root() is None, reason="no SmartPI or vtherm_api snapshot in the cache")
+def test_runner_records_a_dead_worker_and_goes_on(tmp_path):
+    """A worker process that dies during a run (here: killed by its own metric) fails that run with the exit code; a
+    new worker takes the remaining runs and the lot ends."""
+    folder = tmp_path / "bench"
+    folder.mkdir()
+    (folder / "bench.yaml").write_text(BENCH)
+    (folder / "metrics.py").write_text(BENCH_METRICS.replace('raise RuntimeError("deliberate failure")',
+                                                             "import os; os._exit(9)"))
+    description = load_description(folder)
+    root = _snapshot()
+    snap = Snapshot(key=f"key-{root.name}", root=root, source="vtherm_smartpi", commit="c", patch_sha256=None,
+                    untracked_sha256=None, tree_sha256="t", file_count=0)
+    trees = BenchTrees(arms={"base": snap, "same": snap}, dependencies={},
+                       dependency_import_roots={"vtherm_api": _api_root()})
+    # the dying run first in its arm, so that its arm still has a run left for a new worker
+    keys = [RunKey("same", "slow_room", 2, 0.25), RunKey("same", "slow_room", 1, 0.25),
+            RunKey("base", "slow_room", 1, 0.25)]
+    out = tmp_path / "lot"
+    result = run_set(description, trees, MachineConfig(cache_dir=tmp_path / "cache"), keys, out, freeze_id="f1",
+                     evaluation_id=None, jobs=1, report=lambda _m: None)
+    assert [f["run"] for f in result.failed] == ["same/slow_room/seed_2"]
+    assert "worker exited with code 9" in result.failed[0]["error"]
+    assert "exited with code 9" in json.loads((out / "same/slow_room/seed_2/error.json").read_text())["error"]
+    assert sorted(result.done) == ["base/slow_room/seed_1", "same/slow_room/seed_1"]
+    entries = [json.loads(line) for line in (out / "progress.jsonl").read_text().splitlines()]
+    exits = [e for e in entries if e["event"] == "worker_exit"]
+    assert exits[0]["code"] == 9 and entries[-1]["event"] == "end"

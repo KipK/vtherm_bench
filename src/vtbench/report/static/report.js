@@ -464,7 +464,7 @@
       (chart.references || []).forEach(function (ref) {
         var v = first.references[ref.path];
         if (v == null) return;
-        series.push({ label: ref.label, stroke: secondary, width: 1.5, dash: [8, 4],
+        series.push({ label: ref.label, stroke: secondary, width: 1.5, dash: ref.dash || [8, 4],
           value: function () { return fmt(v, 5); } });
         data.push(x.map(function () { return v; }));
       });

@@ -9,7 +9,10 @@ Channel names:
   algorithm adapter names ``<name>`` (``calc_states`` of the adapter, for example ``guard_cut``);
 - ``cycles``: one row per actuator cycle (start, end, realised power, full);
 - ``record.<path>``: a value of the run record (dotted path, for example ``record.truth.b``,
-  ``record.probes.b_windows``).
+  ``record.probes.b_windows``);
+- ``reference.<name>``: a reference value of the run's cell measured for the bench (``references.json`` of the bench,
+  written by ``vtbench reference``; for example ``reference.kint_fixed_point``). Without that file the channel is
+  missing.
 
 A channel that was not recorded is an error (``MissingChannel``), never a silent NaN. A recorded value may be None
 (for example a learning stage that never ended).
@@ -29,6 +32,12 @@ TRACE_CHANNELS = {"t": "trace_t", "air": "trace_air", "switch": "trace_switch"}
 _MISSING = object()
 
 
+def _reference_hint(names) -> str:
+    if any(str(n).startswith("reference.") for n in names):
+        return " (no reference value for this cell: run `vtbench reference <bench>`)"
+    return ""
+
+
 class MissingChannel(KeyError):
     """A metric asked for a channel the run did not record."""
 
@@ -46,6 +55,7 @@ class RunData:
         self.path = path
         self.calc_states = dict(calc_states or {})
         self.metrics: dict[str, dict[str, Any]] = {}
+        self.references: dict[str, Any] = {}       # reference values of the cell (set by the evaluation)
         fields = arrays.get("calc_fields")
         self._calc_index = {str(name): i for i, name in enumerate(fields.tolist())} if fields is not None else {}
         self._cache: dict[str, Any] = {}
@@ -104,14 +114,15 @@ class RunData:
     def require(self, names) -> None:
         missing = [n for n in names if not self.has(n)]
         if missing:
-            raise MissingChannel(f"run {self.run_id}: channels not recorded: {', '.join(missing)}")
+            raise MissingChannel(f"run {self.run_id}: channels not recorded: {', '.join(missing)}"
+                                 f"{_reference_hint(missing)}")
 
     def channel(self, name: str) -> Any:
         if name in self._cache:
             return self._cache[name]
         value = self._resolve(name)
         if value is _MISSING:
-            raise MissingChannel(f"run {self.run_id}: channel '{name}' is not recorded")
+            raise MissingChannel(f"run {self.run_id}: channel '{name}' is not recorded{_reference_hint([name])}")
         self._cache[name] = value
         return value
 
@@ -136,6 +147,8 @@ class RunData:
                 return _MISSING
             code = codes.get(value)
             return np.zeros(len(column), bool) if code is None else column == float(code)
+        if kind == "reference":
+            return self.references[rest] if rest in self.references else _MISSING
         if kind == "cycles" and not rest:
             return self.arrays["cycles"] if "cycles" in self.arrays else _MISSING
         if kind == "record":

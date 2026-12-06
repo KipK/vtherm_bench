@@ -42,7 +42,9 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
 4. `vtbench pilot <bench>`: the `pilot` section (a few cheap runs, always rerun, never evaluated). Look at the
    report `<bench>/report_pilot/index.html` (charts of every run, provisional rule table) and the log before
    committing to a lot. Skip if the bench is a copy of one already piloted.
-5. `vtbench freeze <bench>`: writes `freeze.json` next to `bench.yaml`. The freeze id names the lot folder.
+5. vt_tpi benches that track Kint: `vtbench reference <bench>` (one background job, a few minutes): measures the Kint
+   references of each cell by short simulations into `<bench>/references.json` (section "Reference values").
+   Then `vtbench freeze <bench>`: writes `freeze.json` next to `bench.yaml`. The freeze id names the lot folder.
 6. `vtbench lot <bench> [--jobs N]`: the whole lot. Heavy and long (see Rules). A 288 h run takes 65-85 s (legacy
    handler) to 10 min (product handler with the room model jobs); 16 such runs took 7-8 min with the legacy handler.
    It prints the path of the live report `<bench>/report/index.html`: give it to the owner, who opens it in a
@@ -60,7 +62,7 @@ Freeze and refreeze:
   `algorithm_options`, `handler`, catalog entries, simulation code, environment) gives a NEW freeze id: a new lot
   folder and the whole lot reruns.
 - A change of evaluation only (`metrics`, `tables`, `rules`, `precondition`, `validity`, `reported_cells`,
-  `evaluation`, `metrics.py`, metric/evaluation code) keeps the freeze id: refreeze, the runs stay valid, `eval`
+  `evaluation`, `metrics.py`, `references.json`, metric/evaluation code) keeps the freeze id: refreeze, the runs stay valid, `eval`
   recomputes the metrics from the traces; logged in `evaluation_changes` of `freeze.json`. State such a change in the
   report. A change of `question` or `pilot` only needs the refreeze (same ids, nothing logged).
 - `vtbench freeze <bench> --check` only compares (exit 1 on mismatch).
@@ -83,13 +85,16 @@ All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run d
 | `lot` | `--jobs N` (3), `--min-free-mb M` (1500) | every arm x seed x cell into `<cache>/runs/<bench>/<freeze id>/`, plus `progress.jsonl`, `lot.json`, `logs/`; live report in `<bench>/report/`. Stops (exit 1) when the machine's available memory falls under M MB (0: no limit): rerun with fewer `--jobs`, it resumes |
 | `report` | `--pilot`, `--runs DIR`, `--out DIR` | rebuild the HTML report from the run data, no simulation: the lot of the recorded freeze (`<bench>/report/`), the pilot (`<bench>/report_pilot/`) or another runs folder (`DIR/report`). Shows the final verdict when `results/eval.json` belongs to the same freeze |
 | `eval` | `--runs DIR` (other runs folder), `--out DIR` (default `<bench>/results`), `--recompute` (all metrics again from the traces), `--no-freeze-check` | `eval.json`, `eval.md`; prints runs, failed, missing, validity, precondition, verdicts. Exit 0 whatever the verdict |
+| `reference` | `--cell C` (repeatable, default all), `--arm A` (default the reference arm), `--seeds N ...` (default the bench's), `--jobs N` (2), `--min-free-mb M` (1500) | vt_tpi: the Kint references of each cell (short runs, cached in `<cache>/references/<study key>/`) into `<bench>/references.json`; prints the values per cell. Refreeze afterwards (evaluation part). Exit 1 when the search fails |
 | `clean` | `--all` | remove the pilot and the lots of other freezes; `--all` the current lot too. Without a `freeze.json` it refuses (exit 1) unless `--all` |
 | `run` | `--arm A --cell C --seed N` (required), `--hours H`, `--out DIR`, `--materialise-store-writes` | ONE run in the current process (debug; needs no freeze) into `<cache>/runs/<bench>/unfrozen/<arm>/<cell>/seed_<N>/` or `--out`. A long run blocks: use `--hours` small |
 | `diff-traces` | `old new` | compare a run of the OLD bench chain (`runs/<key>.json` + `traces/<key>.npz`) with a run folder, bit for bit |
 | `diff-runs` | `first second`, `--ignore PATH` (repeatable dotted record path) | compare two run folders of this tool, bit for bit (identity checks after a code change, or of two arms that must run alike: `--ignore run --ignore arm --ignore spec.arm --ignore spec.algorithm_options`); prints IDENTICAL/DIFFERENT |
 
 `lot`/`pilot` use persistent worker processes (one arm each, `OMP_NUM_THREADS=1`). A failed run is recorded in
-`error.json`, the lot goes on, the exit code is 1. Each finished run prints its worker's peak memory; the summary line
+`error.json`, the lot goes on, the exit code is 1. A worker that dies during a run (killed, crashed) is noticed at
+once (its output stream closes): the run is recorded as failed with `worker exited with code N`, a new worker takes
+the remaining runs. Each finished run prints its worker's peak memory; the summary line
 gives the largest worker peak, all workers together and the lowest available memory of the machine.
 
 Sizing (8 GB machine, measured 2026-12-06 on the 16 runs of `slow_room_b_episode_cut`, 288 h, legacy handler):
@@ -119,7 +124,8 @@ work. Top level:
 | `duration_h` | yes* | simulated hours per run (positive number); 288 is the usual length |
 | `clock` | no | `{start_local: "HH:MM"}` wall clock at t = 0 (default `"06:00"`), quoted |
 | `handler` | no | `product` (default): the arm's own plugin handler through the `vtherm_api` contract; `legacy_bench_replica`: reproduces the old bench chain, only for bit-identical reruns of old results |
-| `algorithm_options` | no | smartpi: `name` (default `vtbench`), `home_position: [lat, lon]` (a valid position on the simulated calendar; the plant has no sun); `product`: `config: {plugin option: value}` (keys of the plugin's `DEFAULT_OPTIONS`, unknown keys are errors; the learning start is NOT set here but in the cell); `legacy_bench_replica`: `room_model` (default false). An option of the wrong mode is an error. vt_tpi: `name`, `config: {VT configuration key: value}` (values of the `CONF_*` constants of the arm's `const.py`; `tpi_coef_int`, `tpi_coef_ext` required; cycle and minimal delays belong to the actuator). Arms and cells may add their own `options` (below) |
+| `algorithm_options` | no | smartpi: `name` (default `vtbench`), `home_position: [lat, lon]` (a valid position on the simulated calendar; the plant has no sun); `product`: `config: {plugin option: value}` (keys of the plugin's `DEFAULT_OPTIONS`, unknown keys are errors; the learning start is NOT set here but in the cell); `legacy_bench_replica`: `room_model` (default false). An option of the wrong mode is an error. vt_tpi: `name`, `config: {VT configuration key: value}` (values of the `CONF_*` constants of the arm's `const.py`; `tpi_coef_int`, `tpi_coef_ext` required; cycle and minimal delays belong to the actuator), `kint_window_observer`
+(default false; true: VT's Kint windows observed with Kint held, used by `vtbench reference`). Arms and cells may add their own `options` (below) |
 | `pilot` | no | `{cells: [...], seeds: [...], arms: [...] (default all), duration_h}` |
 | evaluation keys | no | `metrics`, `tables`, `rules`, `precondition`, `validity`, `reported_cells`, `evaluation` (below) |
 
@@ -223,8 +229,9 @@ Library metrics (`params` times in hours from the run start, `to_h: null` = end 
 `grid.*` (1-min plant grid: `t, air, setpoint, energy_j`), `calc.*` (one value per algorithm calculation: `t, air,
 published, setpoint, kp, ki, integral, u_ff, on_percent, integral_mode, a, b, u_cmd, u_p, in_deadband, in_core_band,
 hvac_off, integral_hold_source, deadband_p_mode, b_history_len, b_windows_seen, b_windows_dropped, b_held,
-b_ok_count`), `state.*` (`guard_cut`, `deadband_integral`) and `record.*` (run record paths). A channel that was not
-recorded is an error (`MissingChannel`), never a NaN.
+b_ok_count`), `state.*` (`guard_cut`, `deadband_integral`), `record.*` (run record paths) and `reference.*` (values of
+the bench's `references.json` for the run's cell). A channel that was not recorded is an error (`MissingChannel`),
+never a NaN.
 
 | Metric | Values | Needs |
 |---|---|---|
@@ -233,7 +240,7 @@ recorded is an error (`MissingChannel`), never a NaN.
 | `learning_timings` (`published_channel`, `stage_end`, `response_model_channel`) | `first_published_h, first_published_censored_h, stage_end_h, stage_end_censored_h` (+ `response_model_*`) | `calc.t`, `calc.b_ok_count`, `record.algorithm.first_stable_h` |
 | `settled_regulation` (`from_h`, `lag_min`, `deadband` (record path or number), `stage_end` (record path or null), `integral_terms` (false: no Ki x integral), ...) | `n_windows, abs_mean_err, mean_err, rms, p2p, shell_share, swing, crossings_per_h, cmd_std, mean_cmd, ki_integral_range, ki_integral_net` | `grid.*`, `record.setpoint_changes`, `record.algorithm.deadband_c`, `record.algorithm.first_stable_h`, `calc.t/on_percent/ki/integral` (defaults) |
 | `comfort_grid_b` (`from_h`, `to_h`, `burn_in_h`, `cut_state` (null: no cuts), ...) | `overshoot, steady_error, lateness_min, cut_undershoot, n_cuts, n_rises` | `grid.t/air/setpoint`, `calc.t`, `state.<cut_state>` |
-| `coefficient_tracking` (`channel`, `reference` (record path), `band` 0.20, `from_h`, `to_h`) | `settle_h` (None: outside the band at the end), `settle_censored_h`, `min_ratio, max_ratio, final_ratio, abs_rel_mean` | `calc.t`, the channel, the reference |
+| `coefficient_tracking` (`channel`, `reference` (channel; default by channel: `calc.kext` -> `record.algorithm.reference.kext`, `calc.kint` -> `reference.kint_fixed_point`), `others` ({name: channel}; default for `calc.kint`: `best_regulation`, `analytic`), `band` 0.20, `from_h`, `to_h`) | `settle_h` (None: outside the band at the end), `settle_censored_h`, `min_ratio, max_ratio, final_ratio, abs_rel_mean, reference`; per other: `reference_<name>, final_ratio_<name>, abs_rel_mean_<name>` | `calc.t`, the channel, the references |
 | `b_episode_counters` | `count, seen, dropped, dropped_share_overall, dropped_share_mean, seen_per_episode, cut_share, held_end` | `record.probes.estimator_state.end` |
 | `pulse_comfort` | `count, max_above_c, mean_above_c, max_below_c, mean_below_c, minutes_above` | `record.probes.pulses`, `grid.*` |
 | `calibration_outcome` | `requested_h, duration_h, outcome, pulses, applied_<name>` | `record.probes.calibration` |
@@ -260,6 +267,29 @@ Bench-local metrics: a `metrics.py` in the bench folder (part of the evaluation 
 Import from `vtbench.metrics` (`metric`, `table`) and `vtbench.metrics.signals`; names may not clash with the library.
 Use `run.channel("calc.b")`, `run.channel("record.truth.b")`, `run.duration_h`, `run.demand_signed(...)`. Then declare
 the function in `metrics:` with `function: <name>`. Example: `slow_room_b_episode_cut/metrics.py`.
+
+## Reference values
+
+`vtbench reference <bench>` (vt_tpi benches) measures per cell, by short simulations of the cell's plant with the
+reference arm (auto-TPI off, Kext at the plant's value, the cell's setpoint program, 120 h, the bench's seeds):
+`kint_fixed_point` (reference 1: the Kint at which the median ratio of VT's own Kint windows equals 1, Kint held
+fixed; bisection on log Kint, 8 Kint values at most), `kint_best_regulation` (reference 2: smallest lateness after the
+setpoint rises with overshoot <= 0.15 C, ties by RMS, over a sweep of about 8 Kint around reference 1),
+`kint_analytic`, `kint_analytic_window` (indicators) and `kext_plant`. Method and what is real VT code:
+`docs/vt_tpi_adapter.md`, section "Kint references". About 30 runs of 120 h (10 s each) with `--jobs 2`: run it as a
+background task, one heavy job at a time.
+
+- Output `<bench>/references.json`: `cells.<cell>.values` (the numbers the metrics read as `reference.<name>`) and
+  `studies.<key>` (inputs, every evaluated Kint with its window ratio spread, the regulation curve, the search
+  steps). Cells with the same physics and options share one study (same key). The file is hashed in the evaluation
+  part of the freeze: refreeze after it changes (the runs stay valid, `eval` recomputes the metrics).
+- Each run is a process of its own (at most `--jobs` at a time). A run whose process dies (exit code, signal, or
+  still running after 30 min) gets an `error.json` with its exit code; the other runs of the batch finish, then the
+  command stops (exit 1) listing the failures. Start it again to resume.
+- Cache `<cache>/references/runs/<run key>/` (one folder per run: `record.json`, `trace.npz`, `run.log`; the key hashes
+  the run specification, the snapshots, the simulation code and the environment): a command started again reads the
+  finished runs back and recomputes the values (instant when every run is cached). Study results for inspection:
+  `<cache>/references/studies/<study key>/result.json`.
 
 ## Outputs
 
@@ -341,6 +371,8 @@ A static page that opens from the disk (`file://`, any browser; no server, no ne
 | `smartpi options [...] do not apply to the handler mode` / `unknown SmartPI plugin options` / `learning start is set by the cell` | option of the other handler mode, not a plugin option key, or a learning start given outside the cell |
 | `unknown VT configuration keys [...] for this arm` / `... are set by the cell's actuator` / `... are required` | vt_tpi `config`: a key this VT tree does not have (an option newer than the arm), a cycle or minimal delay key, or a missing `tpi_coef_int`/`tpi_coef_ext`; seen at the first run (pilot), not at `validate` |
 | `option 'x' is set by both the arm and the cell` | the same option in an arm's and a cell's `options`: keep it in one place |
+| `channel 'reference.kint_fixed_point' is not recorded (no reference value for this cell: run vtbench reference ...)` | a vt_tpi bench tracks Kint without `references.json`: run `vtbench reference <bench>`, then refreeze |
+| `reference: the Kint fixed point could not be bracketed ...` | the window ratio did not change side of 1 within 8 Kint values (no windows at all in the program?): check the cell's setpoint program has rises |
 | `algorithm 'x' has no service 'y'` / `unknown data keys` | a cell event naming a service the adapter does not offer |
 | `a lot needs duration_h, seeds: not given` | `validate` requires the lot inputs |
 | `no freeze recorded ...: nothing removed` | `clean` without `freeze.json`: freeze first, or `clean --all` |

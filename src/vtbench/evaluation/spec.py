@@ -79,6 +79,8 @@ class EvaluationSpec:
     max_violation_share: float = 0.10
     undetermined: str = "floor"
     registry: Registry = field(default_factory=Registry)
+    # Reference values of the bench per cell (``references.json``, ``vtbench reference``): channels ``reference.*``.
+    references: dict[str, dict] = field(default_factory=dict)
 
     def judged_cells(self, description: BenchDescription) -> list[str]:
         return [c for c, spec in description.cells.items()
@@ -266,4 +268,10 @@ def parse_evaluation(description: BenchDescription) -> EvaluationSpec:
         record_values={a: dict(v or {}) for a, v in record_values.items()}, identity=identity,
         reported_cells=tuple(reported),
         max_violation_share=_number("evaluation.max_violation_share", ev.get("max_violation_share", 0.10)),
-        undetermined=undetermined, registry=registry)
+        undetermined=undetermined, registry=registry, references=_references(description))
+
+
+def _references(description: BenchDescription) -> dict[str, dict]:
+    from ..reference import cell_reference_values
+
+    return cell_reference_values(description.folder)

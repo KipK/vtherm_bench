@@ -19,6 +19,7 @@ from .metrics import MissingChannel
 # Worker processes of a lot or a pilot, and the memory floor under which a lot stops (machine with 8 GB of RAM).
 DEFAULT_JOBS = 3
 DEFAULT_MIN_FREE_MB = 1500
+DEFAULT_REFERENCE_JOBS = 2   # worker processes of the reference runs (short runs; leaves memory to the editor)
 DEV_RUNS = "unfrozen"      # runs folder of the single runs made outside a frozen lot
 PILOT_RUNS = "pilot"       # runs folder of the pilot (outside the frozen lot)
 
@@ -275,6 +276,28 @@ def cmd_eval(args) -> int:
     return 0
 
 
+def cmd_reference(args) -> int:
+    """Measure the reference values of the bench's cells by short simulations into ``<bench>/references.json``."""
+    from .reference import ReferenceError, compute_references, read_references
+
+    description = load_description(args.bench)
+    config = load_config(args.config)
+    trees = prepare_bench_trees(description, config)
+    try:
+        path = compute_references(description, trees, config, cells=args.cell, arm=args.arm, seeds=args.seeds,
+                                  jobs=args.jobs, min_free_mb=args.min_free_mb, report=_print)
+    except ReferenceError as err:
+        _print(f"reference: {err}")
+        return 1
+    data = read_references(description.folder) or {}
+    for cell, item in data.get("cells", {}).items():
+        values = ", ".join(f"{k} {v:.4g}" if isinstance(v, (int, float)) else f"{k} {v}"
+                           for k, v in item["values"].items())
+        _print(f"  {cell} (study {item['study']}): {values}")
+    _print(f"-> {path} (part of the evaluation freeze: refreeze the bench)")
+    return 0
+
+
 def cmd_clean(args) -> int:
     """Remove run data of the bench: the pilot and the lots of other freezes (``--all``: everything)."""
     import shutil
@@ -361,6 +384,15 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--out", type=Path, default=None, help="output folder (default: results/ of the bench)")
     ev.add_argument("--recompute", action="store_true", help="compute every metric again from the traces")
     ev.add_argument("--no-freeze-check", action="store_true", help="draft evaluation without the freeze check")
+    ref = bench_command("reference", cmd_reference,
+                        "measure the reference values of the cells (short simulations) into references.json")
+    ref.add_argument("--cell", action="append", default=None, help="a cell (repeatable; default: every cell)")
+    ref.add_argument("--arm", default=None, help="arm whose tree runs the references (default: the reference arm)")
+    ref.add_argument("--seeds", type=int, nargs="+", default=None, help="seeds (default: the bench's seeds)")
+    ref.add_argument("--jobs", type=int, default=DEFAULT_REFERENCE_JOBS,
+                     help=f"worker processes (default {DEFAULT_REFERENCE_JOBS})")
+    ref.add_argument("--min-free-mb", type=float, default=DEFAULT_MIN_FREE_MB,
+                     help=f"refuse a batch of runs under this available memory (default {DEFAULT_MIN_FREE_MB:g})")
     clean = bench_command("clean", cmd_clean, "remove the pilot and the run data of other freezes")
     clean.add_argument("--all", action="store_true", help="remove every run of the bench, the current lot too")
     diff = commands.add_parser("diff-traces", help="compare an old-chain run with a run of this tool, bit for bit")

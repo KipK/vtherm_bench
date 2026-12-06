@@ -13,7 +13,8 @@ Series fields:
   ``digits``: significant digits kept; ``dash``: drawn dashed (a second series of the same arm);
 - ``per_arm``: one series per arm (colour of the arm) or one series for the run set (``false``: the setpoint, the
   same for every arm of a cell).
-References: record paths drawn as flat grey lines (the plant's value).
+References: record paths drawn as flat grey lines (the plant's value; ``dash``: their dash pattern); the paths
+``bench_references.<name>`` read the bench's reference values of the run's cell (``references.json``).
 """
 
 from __future__ import annotations
@@ -54,10 +55,14 @@ ALGORITHM_CHARTS: dict[str, list[dict]] = {
          "series": [{"source": "calc.kext", "label": "applied Kext", "reduce": "minmax", "digits": 5,
                      "per_arm": True}],
          "references": [{"path": "algorithm.reference.kext", "label": "plant Kext"}]},
-        {"key": "kint", "title": "Indoor coefficient Kint: applied and the reference", "unit": "1/°C",
+        {"key": "kint", "title": "Indoor coefficient Kint: applied and the references", "unit": "1/°C",
          "series": [{"source": "calc.kint", "label": "applied Kint", "reduce": "minmax", "digits": 5,
                      "per_arm": True}],
-         "references": [{"path": "algorithm.reference.kint", "label": "reference Kint (approximate)"}]},
+         "references": [
+             {"path": "bench_references.kint_fixed_point", "label": "fixed point of the learning (reference 1)"},
+             {"path": "bench_references.kint_best_regulation", "label": "best regulation (reference 2)",
+              "dash": [3, 3]},
+             {"path": "algorithm.reference.kint", "label": "analytic 1/(a T_cl)", "dash": [1, 4]}]},
     ],
 }
 

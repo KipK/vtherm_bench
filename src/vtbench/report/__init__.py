@@ -187,6 +187,8 @@ class ReportBuilder:
         if force or not target.is_file() or target.stat().st_mtime < record_path.stat().st_mtime:
             with np.load(trace_path) as npz:
                 arrays = {k: npz[k] for k in npz.files}
+            # the bench's reference values of the cell (references.json) as record paths ``bench_references.*``
+            record = {**record, "bench_references": self.spec.references.get(run["cell"], {})}
             data = run_chart_data(record, arrays, self.charts, buckets=self.buckets)
             write_text_atomic(target, js_assignment(RUN_GLOBAL, data, key=rid))
         metrics, metrics_eval = None, None

@@ -199,3 +199,23 @@ def test_coefficient_tracking():
     late = call("coefficient_tracking", run, channel="calc.kext", reference="record.algorithm.reference.kext",
                 to_h=8.0, band=0.1)
     assert late["settle_h"] is None and late["settle_censored_h"] == pytest.approx(8.0)
+
+
+def test_coefficient_tracking_kint_references():
+    t = np.array([0.0, 5 * H])
+    kint = np.array([0.6, 0.5])
+    run = make_run(hours=10.0, calc={"t": t}, record_extra={"algorithm": {"reference": {"kint": 0.9}}})
+    run.arrays["calc"] = np.column_stack([run.arrays["calc"], kint[np.searchsorted(t, run.arrays["calc"][:, 0],
+                                                                                   side="right") - 1]])
+    run.arrays["calc_fields"] = np.asarray(CALC_FIELDS + ("kint",))
+    run = RunData(run.record, run.arrays)
+    with pytest.raises(MissingChannel, match="vtbench reference"):
+        call("coefficient_tracking", run, channel="calc.kint")
+    run.references = {"kint_fixed_point": 0.4, "kint_best_regulation": 1.0}
+    out = call("coefficient_tracking", run, channel="calc.kint")
+    assert out["reference"] == 0.4 and out["final_ratio"] == pytest.approx(1.25)
+    assert out["final_ratio_best_regulation"] == pytest.approx(0.5)
+    assert out["final_ratio_analytic"] == pytest.approx(0.5 / 0.9) and out["reference_analytic"] == 0.9
+    assert out["abs_rel_mean_best_regulation"] == pytest.approx(0.45)
+    only = call("coefficient_tracking", run, channel="calc.kint", reference="record.algorithm.reference.kint")
+    assert only["reference"] == 0.9 and "final_ratio_best_regulation" not in only
