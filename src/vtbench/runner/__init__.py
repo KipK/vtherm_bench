@@ -3,8 +3,11 @@
 The orchestrator runs in the foreground and never detaches anything: it starts at most ``jobs`` worker processes
 (``vtbench.runner.worker``), each bound to one arm (its imports are paid once), hands them runs one at a time and
 waits on their answers (blocking reads, no polling). When a worker has no run of its arm left it stops, and a worker
-for the arm with the most runs waiting takes its place. A run whose ``record.json`` holds the current freeze id is
-skipped (resume). A failed run is recorded (``error.json``) and the lot goes on; a worker that dies is replaced.
+for the arm with the most runs waiting takes its place. A lot gives a run store (``store.py``): each run is made in
+the store folder of its run key and linked into the lot folder; a run already done in the store is linked and
+skipped, whichever lot made it (resume, and reuse across freezes). Without a store (pilot) a run is made in the
+output folder and one whose ``record.json`` holds the current freeze id is skipped (resume). A failed run is recorded
+(``error.json``) and the lot goes on; a worker that dies is replaced.
 Progress: one JSON line per event in ``progress.jsonl`` of the output folder (append only) and a line on stdout;
 ``on_event(event, data)`` receives the same events (the live report listens there; its errors never stop a lot).
 
@@ -134,11 +137,12 @@ class _Worker:
 
 def run_set(description: BenchDescription, trees: BenchTrees, config: MachineConfig, keys: list[RunKey],
             out_root: Path, *, freeze_id: str | None, evaluation_id: str | None, jobs: int,
-            resume: bool = True, report=print, on_event=None, min_free_mb: float | None = None) -> RunSetResult:
+            resume: bool = True, report=print, on_event=None, min_free_mb: float | None = None,
+            store=None) -> RunSetResult:
     """Run ``keys`` into ``out_root/<arm>/<cell>/seed_<n>``; return what was done, failed and skipped.
 
     ``on_event(event, data)``: called after each progress event; ``min_free_mb``: memory floor (None or 0: no
-    watch)."""
+    watch); ``store``: the ``RunStore`` of the lot (runs made in the store and linked into ``out_root``), or None."""
     from ..algorithms import get_adapter
 
     adapter = get_adapter(description.algorithm)
@@ -157,9 +161,17 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
             except Exception as err:  # noqa: BLE001  a listener (the live report) never stops a lot
                 report(f"warning: progress listener failed on {event}: {type(err).__name__}: {err}")
 
+    def target(key: RunKey) -> Path:
+        """Folder where the run is made: its store folder (a lot) or its folder in ``out_root``."""
+        return store.folder(key.run_id) if store is not None else run_dir(out_root, key.arm, key.cell, key.seed)
+
     pending: dict[str, list[RunKey]] = {}
     for key in keys:
-        if resume and is_done(run_dir(out_root, key.arm, key.cell, key.seed), freeze_id):
+        if resume and store is not None and store.is_done(key.run_id):
+            store.link(out_root, key.run_id)
+            result.skipped.append(key.run_id)
+            continue
+        if resume and store is None and is_done(run_dir(out_root, key.arm, key.cell, key.seed), freeze_id):
             result.skipped.append(key.run_id)
             continue
         pending.setdefault(key.arm, []).append(key)
@@ -168,7 +180,8 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
     total = sum(len(v) for v in pending.values())
     log("start", runs=total, skipped=len(result.skipped), skipped_runs=result.skipped, jobs=jobs,
         freeze_id=freeze_id, min_free_mb=min_free_mb)
-    report(f"{total} runs to do, {len(result.skipped)} already done; up to {jobs} workers")
+    done_where = "in the store" if store is not None else "done"
+    report(f"{total} runs to do, {len(result.skipped)} already {done_where}; up to {jobs} workers")
     if total == 0:
         log("end", done=0, failed=0, wall_s=0.0)
         progress.close()
@@ -218,7 +231,10 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
             return
         key = queue_.pop(0)
         worker.current = key
-        out = run_dir(out_root, key.arm, key.cell, key.seed)
+        out = target(key)
+        if store is not None:
+            store.write_key(key.run_id)
+            store.link(out_root, key.run_id)
         worker.send({"cmd": "run", "cell": key.cell, "seed": key.seed, "hours": key.hours, "out": str(out)})
         log("run_start", run=key.run_id, worker=worker.index)
 
@@ -287,7 +303,7 @@ def run_set(description: BenchDescription, trees: BenchTrees, config: MachineCon
                     key = worker.current
                     finished += 1
                     error = f"worker exited with code {msg.get('code')} during the run"
-                    out = run_dir(out_root, key.arm, key.cell, key.seed)
+                    out = target(key)
                     out.mkdir(parents=True, exist_ok=True)
                     write_json_atomic(out / ERROR_FILE, {"run": key.run_id, "error": error})
                     result.failed.append({"run": key.run_id, "error": error})

@@ -23,6 +23,7 @@ from .config import ConfigError, load_config  # noqa: E402
 from .description import DescriptionError, load_description  # noqa: E402
 from .freeze import check_freeze, read_freeze, write_freeze  # noqa: E402
 from .metrics import MissingChannel  # noqa: E402
+from .runner.store import STORE_DIR, RunStore, StoreError, lot_index_keys, migrate_lot  # noqa: E402
 
 # Worker processes of a lot or a pilot, and the memory floor under which a lot stops (machine with 8 GB of RAM).
 DEFAULT_JOBS = 3
@@ -61,10 +62,39 @@ def cmd_validate(args) -> int:
     except ValueError as err:
         raise DescriptionError(f"{err}") from err
     spec = parse_evaluation(description)
+    _check_identity_channels(spec.identity, adapter)
     _print(f"{description.name}: valid ({len(description.arms)} arms, reference {description.reference_arm}, "
            f"algorithm {description.algorithm}, handler {description.handler}; {len(description.run_keys())} runs "
            f"in the lot; {len(spec.metrics)} metrics, {len(spec.rules)} rules)")
     return 0
+
+
+def adapter_calc_fields(adapter) -> tuple[str, ...]:
+    """Calculation channels an adapter records (``CALC_FIELDS`` of its module): the names of the ``calc`` table."""
+    import importlib
+
+    fields = getattr(importlib.import_module(type(adapter).__module__), "CALC_FIELDS", None)
+    if not fields:
+        raise DescriptionError(f"algorithm '{adapter.name}': its adapter module declares no CALC_FIELDS")
+    return tuple(fields)
+
+
+def _check_identity_channels(identity: dict | None, adapter) -> None:
+    """``validity.identical_until``: the event channel and the ignored channels are calculation channels of the
+    adapter, by their bare names (``t``, not ``calc.t``)."""
+    if identity is None:
+        return
+    fields = adapter_calc_fields(adapter)
+    named = [("validity.identical_until.event.channel", identity["event"]["channel"])]
+    named += [("validity.identical_until.ignore_channels", c) for c in identity.get("ignore_channels") or []]
+    for where, channel in named:
+        if str(channel) in fields:
+            continue
+        hint = ""
+        if isinstance(channel, str) and "." in channel and channel.split(".", 1)[1] in fields:
+            hint = f"; write the bare name '{channel.split('.', 1)[1]}'"
+        raise DescriptionError(f"{where}: '{channel}' is not a calculation channel of the {adapter.name} adapter"
+                               f"{hint} (known: {', '.join(fields)})")
 
 
 def cmd_snapshot(args) -> int:
@@ -175,19 +205,29 @@ def cmd_lot(args) -> int:
     out = _lot_dir(config, description, fid)
     keys = [RunKey(a, c, s, description.duration_h) for a, c, s in description.run_keys()]
     started = _dt.datetime.now().astimezone().isoformat(timespec="seconds")
-    _print(f"lot {description.name}, freeze {fid}: {len(keys)} runs -> {out}")
+    store = RunStore.for_lot(config.runs_dir / description.name, description, trees, description.run_keys(),
+                             description.duration_h)
+    try:
+        in_store = store.prepare_lot(out, fid)
+    except StoreError as err:
+        _print(f"error: {err}")
+        return 1
+    _print(f"lot {description.name}, freeze {fid}: {len(keys)} runs -> {out} ({len(in_store)} already in the run "
+           f"store {store.root})")
     live = _live_report(lot_report(description, out, read_freeze(description)))
     result = run_set(description, trees, config, keys, out, freeze_id=fid,
                      evaluation_id=check.recorded_evaluation_id, jobs=args.jobs, report=_print, on_event=live,
-                     min_free_mb=args.min_free_mb)
+                     min_free_mb=args.min_free_mb, store=store)
     after = check_freeze(description, trees)
     write_json_atomic(out / "lot.json", {
         "bench": description.name, "freeze_id": fid, "evaluation_id": check.recorded_evaluation_id,
         "started": started, "finished": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "wall_s": result.wall_s, "jobs": args.jobs, "runs": len(keys), "done": result.done, "skipped": result.skipped,
         "failed": result.failed, "stopped": result.stopped, "interrupted": result.interrupted,
+        "run_keys": {rid: run.key for rid, run in store.runs.items()},
         "memory": result.memory, "freeze_ok_after": after.ok, "freeze_differences_after": after.differences})
-    _print(f"lot: {len(result.done)} done, {len(result.skipped)} skipped (already done), {len(result.failed)} failed "
+    _print(f"lot: {len(result.done)} done, {len(result.skipped)} skipped (already in the store), "
+           f"{len(result.failed)} failed "
            f"in {result.wall_s} s; freeze after the lot: {'ok' if after.ok else 'MISMATCH'}")
     _print_memory(result)
     for line in after.differences:
@@ -310,7 +350,8 @@ def cmd_reference(args) -> int:
 
 
 def cmd_clean(args) -> int:
-    """Remove run data of the bench: the pilot and the lots of other freezes (``--all``: everything)."""
+    """Remove run data of the bench: the pilot, the lot folders of other freezes and the stored runs the current
+    freeze does not use (``--all``: everything, the run store included)."""
     import shutil
 
     description = load_description(args.bench)
@@ -324,15 +365,82 @@ def cmd_clean(args) -> int:
         _print(f"no freeze recorded for {description.name}: nothing is current, nothing removed "
                f"(--all removes every run of the bench)")
         return 1
+
+    def remove(path: Path) -> None:
+        size = sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink()) \
+            if path.is_dir() and not path.is_symlink() else 0
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+        _print(f"removed {path} ({size / 1e6:.1f} MB)")
+
     keep = None if args.all else freeze["freeze_id"]
     for child in sorted(root.iterdir()):
-        if child.name == keep:
+        if child.name in (keep, STORE_DIR):
             continue
-        size = sum(f.stat().st_size for f in child.rglob("*") if f.is_file())
-        shutil.rmtree(child) if child.is_dir() else child.unlink()
-        _print(f"removed {child} ({size / 1e6:.1f} MB)")
+        remove(child)
+    store_dir = root / STORE_DIR
+    if store_dir.is_dir():
+        if args.all:
+            remove(store_dir)
+        else:
+            # the runs of the current freeze: its lot's index and the keys computed now (a lot not started yet)
+            used = lot_index_keys(root / keep)
+            trees = prepare_bench_trees(description, config)
+            check = check_freeze(description, trees)
+            if not check.ok:
+                _print(f"run store kept whole: the freeze does not match the bench now (recorded {check.recorded_id},"
+                       f" current {check.current_id}); refreeze, then clean again")
+            else:
+                if description.duration_h is not None and description.cells and description.seeds:
+                    store = RunStore.for_lot(root, description, trees, description.run_keys(),
+                                             description.duration_h)
+                    used |= {run.key for run in store.runs.values()}
+                for child in sorted(store_dir.iterdir()):
+                    if child.name not in used:
+                        remove(child)
+                _print(f"kept {len(used)} stored runs of the current freeze")
     if keep:
         _print(f"kept the lot of the current freeze {keep}")
+    return 0
+
+
+def cmd_migrate(args) -> int:
+    """Move the runs of the current freeze's lot from the old layout (run folders under the lot) into the run store,
+    unchanged; report the lot folders of other freezes, which are left as they are."""
+    description = load_description(args.bench)
+    config = load_config(args.config)
+    trees = prepare_bench_trees(description, config)
+    check = check_freeze(description, trees)
+    if not check.ok:
+        _print(f"freeze MISMATCH (recorded {check.recorded_id}, current {check.current_id}): nothing migrated "
+               f"(the run inputs of the lot must be the current ones; refreeze if only the tool changed)")
+        for line in check.differences:
+            _print(f"  {line}")
+        return 1
+    if description.duration_h is None:
+        raise DescriptionError("duration_h is not given")
+    root = config.runs_dir / description.name
+    fid = check.recorded_id
+    lot_dir = root / fid
+    if lot_dir.is_dir():
+        store = RunStore.for_lot(root, description, trees, description.run_keys(), description.duration_h)
+        try:
+            result = migrate_lot(store, lot_dir, fid)
+        except StoreError as err:
+            _print(f"error: {err}")
+            return 1
+        for item in result.moved:
+            _print(f"moved {item['run']} -> {STORE_DIR}/{item['key']} ({item['files']} files, content digest "
+                   f"{item['digest'][:16]} unchanged{'' if item['done'] else ', not done'})")
+        _print(f"lot {fid}: {len(result.moved)} runs moved into {store.root}, {len(result.already)} already "
+               f"linked, {len(result.absent)} never run")
+    else:
+        _print(f"no lot of the current freeze {fid}")
+    others = sorted(c.name for c in root.iterdir() if c.is_dir() and c.name not in (fid, STORE_DIR, PILOT_RUNS,
+                                                                                     DEV_RUNS)) \
+        if root.is_dir() else []
+    for name in others:
+        _print(f"left as it is: lot {name} (another freeze: its run inputs cannot be checked against the bench now, "
+               f"so its runs are not keyed; readable with --runs, removed by clean)")
     return 0
 
 
@@ -409,8 +517,13 @@ def build_parser() -> argparse.ArgumentParser:
                      help=f"worker processes (default {DEFAULT_REFERENCE_JOBS})")
     ref.add_argument("--min-free-mb", type=float, default=DEFAULT_MIN_FREE_MB,
                      help=f"refuse a batch of runs under this available memory (default {DEFAULT_MIN_FREE_MB:g})")
-    clean = bench_command("clean", cmd_clean, "remove the pilot and the run data of other freezes")
-    clean.add_argument("--all", action="store_true", help="remove every run of the bench, the current lot too")
+    clean = bench_command("clean", cmd_clean,
+                          "remove the pilot, the lots of other freezes and the stored runs the current freeze does "
+                          "not use")
+    clean.add_argument("--all", action="store_true",
+                       help="remove every run of the bench, the current lot and the run store too")
+    bench_command("migrate", cmd_migrate,
+                  "move the runs of the current freeze's lot (old layout) into the run store, unchanged")
     diff = commands.add_parser("diff-traces", help="compare an old-chain run with a run of this tool, bit for bit")
     diff.add_argument("old", type=Path, help="summary JSON of the old run (runs/<key>.json, traces/<key>.npz beside)")
     diff.add_argument("new", type=Path, help="folder of the new run (trace.npz, record.json)")
@@ -430,7 +543,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)
-    except (DescriptionError, ConfigError, SnapshotError, CatalogError, KeyError, MissingChannel) as err:
+    except (DescriptionError, ConfigError, SnapshotError, CatalogError, KeyError, MissingChannel, StoreError) as err:
         print(f"error: {err}", file=sys.stderr)
         return 2
 

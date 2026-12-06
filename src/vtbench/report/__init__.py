@@ -189,7 +189,10 @@ class ReportBuilder:
         if not (record_path.is_file() and trace_path.is_file()):
             return
         record = json.loads(record_path.read_text(encoding="utf-8"))
-        if self.freeze is not None and record.get("freeze_id") != self.freeze.get("freeze_id"):
+        # a run folder of the old layout may hold a record of another freeze; a link points to the run store, keyed
+        # by the run's inputs (a run made by the lot of another freeze with the same inputs belongs to this one)
+        if (self.freeze is not None and not folder.is_symlink()
+                and record.get("freeze_id") != self.freeze.get("freeze_id")):
             return
         name = data_file_name(run["arm"], run["cell"], run["seed"])
         target = self.out_dir / "data" / name

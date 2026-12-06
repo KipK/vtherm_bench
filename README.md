@@ -48,8 +48,10 @@ vtbench report <bench> [--pilot | --runs DIR] [--out DIR] [--serve [--port 8765]
 vtbench reference <bench> [--cell C] [--jobs 2]
                                 # measure the reference values of the cells (vt_tpi: Kint references) by short
                                 # simulations into <bench>/references.json (part of the evaluation freeze)
-vtbench clean <bench> [--all]   # remove the pilot and the run data of other freezes (--all: everything;
-                                # without a freeze it refuses unless --all)
+vtbench clean <bench> [--all]   # remove the pilot, the lots of other freezes and the stored runs the current
+                                # freeze does not use (--all: everything; without a freeze it refuses unless --all)
+vtbench migrate <bench>         # move the runs of the current freeze's lot (layout before the run store) into
+                                # the run store, unchanged
 vtbench run <bench> --arm A --cell C --seed N [--hours H] [--out DIR]
                                 # one run in this process: trace.npz + record.json
 vtbench diff-traces <old runs/KEY.json> <new run dir> [--until-h H]
@@ -61,10 +63,13 @@ vtbench diff-runs <run dir> <run dir> [--ignore PATH ...]
 
 The commands run in the foreground; a lot is meant to run as a background task of the session that launched it.
 `lot` and `pilot` start persistent worker processes (one arm per worker, imports paid once, `--jobs` of them,
-`OMP_NUM_THREADS=1`), longest runs first. Run data: `<cache>/runs/<bench>/<freeze id>/<arm>/<cell>/seed_<n>/`
-(`trace.npz`, `record.json`, `metrics.json`, or `error.json` for a failed run), with `progress.jsonl` (append-only
-events), `lot.json` (summary) and the worker logs beside. A run already recorded under the current freeze id is
-skipped, so an interrupted lot resumes where it stopped. The pilot goes to `<cache>/runs/<bench>/pilot/`.
+`OMP_NUM_THREADS=1`), longest runs first. Run data: `<cache>/runs/<bench>/store/<run key>/` (`trace.npz`,
+`record.json`, `metrics.json`, or `error.json` for a failed run, and `key.json`), keyed by the run's own inputs
+(resolved run specification, catalog entries, arm and dependency snapshots, simulation code, environment), linked
+from the lot folder `<cache>/runs/<bench>/<freeze id>/<arm>/<cell>/seed_<n>`, with `runs.json` (run keys),
+`progress.jsonl` (append-only events), `lot.json` (summary) and the worker logs beside. A run already done in the
+store is skipped: an interrupted lot resumes where it stopped, and a bench that gains seeds, cells or arms runs only
+the new runs (a change of simulation code or environment reruns everything). The pilot goes to `<cache>/runs/<bench>/pilot/`.
 A run of 288 simulated hours takes up to about 10 min (SmartPI arms that run the room model identification jobs).
 
 The freeze has two parts (`freeze.json`): the run inputs (description without its evaluation sections, arm files,

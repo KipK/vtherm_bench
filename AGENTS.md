@@ -24,8 +24,10 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
   ```
   Only these two keys exist. Every `source` and `dependencies` name of a bench must be a key of `repositories`.
 - Cache `<cache_dir>/`: `arms/<source>-<commit10>-<key12>/` (read-only snapshots of arms and dependencies, shared by
-  all benches, built once; tracked symbolic links pointing outside the tree are left out and listed in the manifest); `runs/<bench>/<freeze id>/` (the lot), `runs/<bench>/pilot/`, `runs/<bench>/unfrozen/`
-  (single `run`s). `VTBENCH_CATALOG` overrides the catalog folder.
+  all benches, built once; tracked symbolic links pointing outside the tree are left out and listed in the manifest);
+  `runs/<bench>/store/<run key>/` (the runs of the bench, keyed by their own inputs, section "Run reuse");
+  `runs/<bench>/<freeze id>/` (the lot: links to the stored runs, progress, logs), `runs/<bench>/pilot/`,
+  `runs/<bench>/unfrozen/` (single `run`s). `VTBENCH_CATALOG` overrides the catalog folder.
 - `<bench>` argument of every command: the bench folder or its `bench.yaml`. Paths inside `bench.yaml` are relative to
   the bench folder and may not leave it.
 - Exit codes: 0 ok; 1 freeze mismatch, failed runs or isolation failure; 2 `error: ...` (bad description, config,
@@ -51,7 +53,8 @@ This file is a usage guide; for design see `README.md`, `docs/evaluation.md`, `d
    browser (the page reloads its data every 10 s while the lot runs; section "Report", viewing).
 7. `vtbench eval <bench>`: `results/eval.json` and `results/eval.md` in the bench folder. Read `eval.md`. Then
    `vtbench report <bench>` so that the page shows the final verdict (it shows a provisional rule table until then).
-8. `vtbench clean <bench>`: delete run data when done (keeps the current lot; `--all`: everything).
+8. `vtbench clean <bench>`: delete run data when done (keeps the current lot and the stored runs it uses; `--all`:
+   everything).
 
 Freeze and refreeze:
 - `lot` and `eval` refuse to start when a fresh computation differs from `freeze.json` (it prints each difference),
@@ -60,7 +63,8 @@ Freeze and refreeze:
   Fix: `vtbench freeze <bench>` again (no confirmation).
 - A change of run inputs (arms, refs, patches, dependencies, cells, seeds, `duration_h`, `clock`,
   `algorithm_options`, `handler`, catalog entries, simulation code, environment) gives a NEW freeze id: a new lot
-  folder and the whole lot reruns. Simulation code = every module of `src/vtbench/` except the command line
+  folder. Only the runs whose own inputs changed run again (section "Run reuse"): adding seeds, cells or arms runs
+  the new runs only; a change of simulation code, environment or a dependency reruns everything. Simulation code = every module of `src/vtbench/` except the command line
   (`cli.py`), the orchestration (`runner/`: worker processes, scheduling, progress, memory watch), the report
   (`report/`), `freeze.py`, `trace_diff.py`, `reference.py` (none of them changes a run), the metric and evaluation
   code (evaluation part) and the adapters of other algorithms. A change of these modules only needs a refreeze (the
@@ -71,10 +75,38 @@ Freeze and refreeze:
   report. A change of `question` or `pilot` only needs the refreeze (same ids, nothing logged).
 - `vtbench freeze <bench> --check` only compares (exit 1 on mismatch).
 - `clean` without a `freeze.json` refuses (nothing is "current" to keep) unless `--all`.
-- Resume: an interrupted `lot` is simply started again; runs with a `record.json` of the same freeze id and no
-  `error.json` are skipped, failed runs are retried. `lot` also refuses when `duration_h` is missing.
+- Resume: an interrupted `lot` is simply started again; runs already done in the run store are skipped (linked),
+  failed runs are retried. `lot` also refuses when `duration_h` is missing.
 - `eval --no-freeze-check` is a draft evaluation (the report says the freeze was not checked): never use it for a
   result you report as final.
+
+## Run reuse
+
+A run is stored under a key of its own inputs, not under the freeze id: `<cache>/runs/<bench>/store/<run key>/`.
+The run key (`src/vtbench/runner/store.py`) hashes:
+- the resolved run specification (the `spec` of `record.json`: arm and cell names, seed, duration, plant, emitter,
+  sensor, actuator, outdoor and setpoint programs, learning start, noise streams, merged options, timed events and
+  plant changes, handler, clock);
+- the hashes of the cell's four catalog entries;
+- the arm snapshot key (commit, patch, archive) and every dependency snapshot key of the bench;
+- the algorithm, the simulation code digest of that algorithm (the freeze's `simulation_code`) and the Python
+  environment record.
+
+What reruns: a run whose key changed, i.e. its arm tree or options, its cell (catalog entry, programs, events,
+options), its seed, `duration_h`, `clock`, `handler`, a dependency, the simulation code or the environment. A change
+of simulation code or environment reruns every run. What is reused: every run whose key is unchanged, whichever lot
+made it: adding seeds, cells or arms, or editing notes, the question, the reference arm, the pilot or the evaluation
+sections runs only the new runs (the freeze id still changes when the run inputs of the description change, giving
+a new lot folder that links the stored runs). A stored run is done when its `key.json` holds its key, its record
+and trace exist without `error.json`, and the record's spec and arm snapshot are those of the key.
+
+The lot folder `<cache>/runs/<bench>/<freeze id>/` holds `runs.json` (run id -> key) and one relative link per run
+(`<arm>/<cell>/seed_<n>` -> `../../../store/<key>`): `eval`, `report` and `--runs DIR` read it as before. The pilot
+and `run` keep their own folders (never stored, never reused).
+Lots made before the store (run folders inside the lot folder): `vtbench migrate <bench>` moves the runs of the
+current freeze's lot into the store unchanged; lots of other freezes cannot be keyed (their inputs are not
+recorded completely) and stay as they are until `clean`. `lot` refuses a lot folder of the old layout until it is
+migrated.
 
 ## Commands
 
@@ -82,15 +114,16 @@ All take `<bench>` first (except the two `diff-*`). Output goes to stdout; run d
 
 | Command | Flags | Effect and outputs |
 |---|---|---|
-| `validate` | | parse the description, lot inputs, catalog names, options, events, metrics and rules; prints counts (arms, runs in the lot, metrics, rules) |
+| `validate` | | parse the description, lot inputs, catalog names, options, events, metrics and rules, the `validity.identical_until` channels (bare calculation channel names of the adapter: `t`, not `calc.t`); prints counts (arms, runs in the lot, metrics, rules) |
 | `snapshot` | | build/find `<cache>/arms/*`; prints `built`/`cached` per arm and dependency, then isolation per arm |
 | `freeze` | `--check` | write `<bench>/freeze.json` (`freeze_id`, `evaluation_id`, hashes), or compare only |
 | `pilot` | `--jobs N` (3), `--min-free-mb M` (1500) | the `pilot` section into `<cache>/runs/<bench>/pilot/` (arms x seeds x cells, `duration_h` of the pilot or of the bench); no freeze needed; live report in `<bench>/report_pilot/` |
-| `lot` | `--jobs N` (3), `--min-free-mb M` (1500) | every arm x seed x cell into `<cache>/runs/<bench>/<freeze id>/`, plus `progress.jsonl`, `lot.json`, `logs/`; live report in `<bench>/report/`. Stops (exit 1) when the machine's available memory falls under M MB (0: no limit): rerun with fewer `--jobs`, it resumes |
+| `lot` | `--jobs N` (3), `--min-free-mb M` (1500) | every arm x seed x cell not yet in the run store into `<cache>/runs/<bench>/store/`, linked from `<cache>/runs/<bench>/<freeze id>/`, plus `progress.jsonl`, `lot.json`, `logs/`; live report in `<bench>/report/`. Stops (exit 1) when the machine's available memory falls under M MB (0: no limit): rerun with fewer `--jobs`, it resumes |
 | `report` | `--pilot`, `--runs DIR`, `--out DIR`, `--serve`, `--port P` (8765) | rebuild the HTML report from the run data, no simulation: the lot of the recorded freeze (`<bench>/report/`), the pilot (`<bench>/report_pilot/`) or another runs folder (`DIR/report`). Shows the final verdict when `results/eval.json` belongs to the same freeze. `--serve`: no rebuild; serve that folder on `http://127.0.0.1:P/` in the foreground until Ctrl-C (exit 2 when it holds no page) |
 | `eval` | `--runs DIR` (other runs folder), `--out DIR` (default `<bench>/results`), `--recompute` (all metrics again from the traces), `--no-freeze-check` | `eval.json`, `eval.md`; prints runs, failed, missing, validity, precondition, verdicts. Exit 0 whatever the verdict |
 | `reference` | `--cell C` (repeatable, default all), `--arm A` (default the reference arm), `--seeds N ...` (default the bench's), `--jobs N` (2), `--min-free-mb M` (1500) | vt_tpi: the Kint references of each cell (short runs, cached in `<cache>/references/<study key>/`) into `<bench>/references.json`; prints the values per cell. Refreeze afterwards (evaluation part). Exit 1 when the search fails |
-| `clean` | `--all` | remove the pilot and the lots of other freezes; `--all` the current lot too. Without a `freeze.json` it refuses (exit 1) unless `--all` |
+| `clean` | `--all` | remove the pilot, the lots of other freezes and the stored runs the current freeze does not use (when the freeze matches the bench; else the store is kept whole); `--all` the current lot and the store too. Without a `freeze.json` it refuses (exit 1) unless `--all` |
+| `migrate` | | move the runs of the current freeze's lot from the old layout (run folders inside the lot folder) into the run store, byte for byte, and link them; refuses on a freeze mismatch or when a record's freeze id, run specification or arm snapshot differs (nothing moved). Lots of other freezes are listed and left as they are |
 | `run` | `--arm A --cell C --seed N` (required), `--hours H`, `--out DIR`, `--materialise-store-writes` | ONE run in the current process (debug; needs no freeze) into `<cache>/runs/<bench>/unfrozen/<arm>/<cell>/seed_<N>/` or `--out`. A long run blocks: use `--hours` small |
 | `diff-traces` | `old new [--until-h H]` | compare a run of the OLD bench chain (`runs/<key>.json` + `traces/<key>.npz`, harness block `db` or `hu`) with a run folder, bit for bit; `--until-h`: grid and calculations up to H only, no summary; old channels the tool does not record are listed, not compared |
 | `diff-runs` | `first second`, `--ignore PATH` (repeatable dotted record path) | compare two run folders of this tool, bit for bit (identity checks after a code change, or of two arms that must run alike: `--ignore run --ignore arm --ignore spec.arm --ignore spec.algorithm_options`); prints IDENTICAL/DIFFERENT |
@@ -336,13 +369,15 @@ background task, one heavy job at a time.
 
 ## Outputs
 
-- Run folder `<cache>/runs/<bench>/<freeze id>/<arm>/<cell>/seed_<n>/`: `trace.npz` (arrays `grid_*`, `trace_*`,
+- Run folder `<cache>/runs/<bench>/store/<run key>/`, linked from the lot as
+  `<cache>/runs/<bench>/<freeze id>/<arm>/<cell>/seed_<n>`: `trace.npz` (arrays `grid_*`, `trace_*`,
   `calc` + `calc_fields`, `cycles` + `cycle_fields`), `record.json` (spec, truth, algorithm summary, probes, counters,
-  `freeze_id`, arm snapshot, imports), `metrics.json` (metric values tagged with the evaluation id), `error.json` (a
-  failed run: traceback; the run is not done).
-- Lot folder: `progress.jsonl` (append-only JSON lines: `start`, `worker_start`, `run_start`, `run_done` with
+  `freeze_id` of the lot that made the run, arm snapshot, imports), `metrics.json` (metric values tagged with the
+  evaluation id), `error.json` (a failed run: traceback; the run is not done), `key.json` (the run key and the inputs
+  it hashes; `migrated_from` for a run moved by `migrate`).
+- Lot folder: `runs.json` (run id -> run key), one link per run, `progress.jsonl` (append-only JSON lines: `start`, `worker_start`, `run_start`, `run_done` with
   `wall_s`, `total_s` and `peak_rss_mb` (the worker's peak resident memory so far), `run_failed`, `memory_low`,
-  `run_interrupted`, `worker_exit`, `end`), `lot.json` (summary, `freeze_ok_after`, `memory`: lowest available MB,
+  `run_interrupted`, `worker_exit`, `end`), `lot.json` (summary, `run_keys`, `freeze_ok_after`, `memory`: lowest available MB,
   largest sum of the workers' memory, peak per run; `stopped`, `interrupted`), `logs/worker_<i>_<arm>.log`.
 - `<bench>/results/eval.json` (verdicts, validity, precondition, rules, groups, tables, `failed_runs`) and
   `eval.md` (verdicts, validity, precondition, rules per variant, group values, one section per bench table; it states
@@ -430,6 +465,7 @@ A static page that opens from the disk (`file://`, any browser; no server, no ne
 | `reference: the Kint fixed point could not be bracketed ...` | the window ratio did not change side of 1 within 8 Kint values (no windows at all in the program?): check the cell's setpoint program has rises |
 | `algorithm 'x' has no service 'y'` / `unknown data keys` | a cell event naming a service the adapter does not offer |
 | `a lot needs duration_h, seeds: not given` | `validate` requires the lot inputs |
+| `... is a run folder of the old layout: run 'vtbench migrate' first` | a lot made before the run store: `vtbench migrate <bench>` (current freeze only) |
 | `no freeze recorded ...: nothing removed` | `clean` without `freeze.json`: freeze first, or `clean --all` |
 | `N failed` / `N missing` in the `eval` summary line | failed or absent runs (validity fails): see `error.json`, rerun `lot` (resumes) |
 | `STOP: available memory ... under the floor` | the machine ran short of memory (other jobs, too many workers): rerun `lot` with fewer `--jobs`; it resumes |
@@ -442,7 +478,8 @@ A static page that opens from the disk (`file://`, any browser; no server, no ne
 An adapter lives in `src/vtbench/algorithms/` (`base.py` defines `AlgorithmAdapter`: `name`, `import_check` = arm
 package and modules to import, `calc_states`, `services` (timed event services and their data), `source_files` (its
 own modules: part of the freeze of its benches only), `dependency_packages`, plus `options()`, `create_handler()` and
-the recorded channels as in `smartpi.py` or `vt_tpi.py`). `product_handler.py` drives any handler through the
+the recorded channels as in `smartpi.py` or `vt_tpi.py`; the module's `CALC_FIELDS` names the calculation channels,
+which `validate` checks the identity channels against). `product_handler.py` drives any handler through the
 `vtherm_api` handler contract (a plugin factory, or VT's built-in handler as `vt_tpi.py` does); private algorithm names
 stay in the adapter module only. Register the module in `all_adapters()` of `base.py`. Add its report charts to
 `ALGORITHM_CHARTS` in `src/vtbench/report/channels.py` (series of recorded channels, labels, units, the plant's

@@ -5,8 +5,9 @@
 - ``runs``: what can change a run: the description without its evaluation and documentation sections, the files of the
   arms (patches, archives), every arm and dependency snapshot, the catalog entries of the cells, the simulation code of
   the tool (simulation engine, description, catalog and arm code, the bench's algorithm adapter; not the modules of
-  the other adapters) and the Python environment. Its hash is the freeze id, which names the run data: a lot skips
-  the runs already recorded under it. The orchestration (``runner/``: processes, scheduling, progress, memory watch)
+  the other adapters) and the Python environment. Its hash is the freeze id, which names the lot folder. The runs
+  themselves are stored under a key of their own inputs (``runner/store.py``): a lot of a new freeze reuses every
+  stored run whose key is unchanged. The orchestration (``runner/``: processes, scheduling, progress, memory watch)
   and the report are outside it: they decide where and when a run executes, not what it computes (tests cover them).
 - ``evaluation``: what can change the evaluation of the same runs: the evaluation sections of the description, the
   bench's ``metrics.py``, its ``references.json`` (reference values measured by ``vtbench reference``) and the metric
