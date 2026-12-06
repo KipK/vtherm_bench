@@ -102,9 +102,9 @@ the remaining runs. Each finished run prints its worker's peak memory; the summa
 gives the largest worker peak, all workers together and the lowest available memory of the machine.
 
 Sizing (8 GB machine, measured 2026-12-06 on the 16 runs of `slow_room_b_episode_cut`, 288 h, legacy handler):
-`--jobs 3` is the default and the right value. A worker's peak memory is 300 MB after its first run and grows by
-about 50-100 MB with each run it makes (470 MB after its third); a vt_tpi product worker stays near 220 MB on 240 h
-runs. With 4 workers each run took 149 s of CPU against 88-91 s with 3 workers in the same session (71-73 s on a
+`--jobs 3` is the default and the right value. A worker's peak memory is about 300 MB after its first run; it then
+stays flat (the worker frees each run's objects before the next; before that fix it grew by 50-100 MB per 288 h run);
+a vt_tpi product worker stays near 220 MB on 240 h runs. With 4 workers each run took 149 s of CPU against 88-91 s with 3 workers in the same session (71-73 s on a
 quiet machine): the cores are shared with the editor, so a fourth worker lowers the throughput (16 runs: about
 600 s at 4 workers against 470 s at 3) and it pushed the available memory under 1.5 GB (the lot stopped by itself).
 

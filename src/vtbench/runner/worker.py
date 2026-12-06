@@ -11,10 +11,17 @@ per request on its protocol stream (the original stdout; anything the simulation
 
 A run writes ``trace.npz``, ``record.json`` and ``metrics.json`` atomically in its folder; a failed run writes
 ``error.json`` (traceback) and the worker goes on with the next request.
+
+Memory: the objects of a run (simulation, algorithm, recorder rows, record, arrays, metric data) reference each
+other in cycles, which only Python's cyclic garbage collector frees, and its full collections are rare: without help a
+persistent worker kept the garbage of earlier runs and grew by about 13 MB per 48 h run of a SmartPI arm. So each run
+is made in a function whose locals die when it returns, and the worker then collects the garbage before it answers;
+its peak memory stays flat from run to run.
 """
 
 from __future__ import annotations
 
+import gc
 import json
 import os
 import resource
@@ -67,6 +74,26 @@ def main() -> int:
     adapter = get_adapter(description.algorithm)
     evaluation = parse_evaluation(description)
     use_import_path([Path(p) for p in init["sys_path"]])
+
+    def run_one(request: dict, out: Path, run_id: str, t0: float) -> dict:
+        """One run; everything it builds is local and becomes garbage when it returns."""
+        spec = run_spec(description, init["arm"], request["cell"], int(request["seed"]), request.get("hours"))
+        out.mkdir(parents=True, exist_ok=True)
+        (out / ERROR_FILE).unlink(missing_ok=True)
+        extra = {"freeze_id": init.get("freeze_id"), "arm_snapshot": init.get("arm_snapshot"), "imports": None}
+        record, arrays = execute_run(spec, adapter, out, extra=extra,
+                                     finalize=lambda rec: rec.update(imports=import_origins(init["owners"])))
+        metrics_s = None
+        if evaluation.metrics:
+            m0 = time.perf_counter()
+            # the record as written (JSON), so that these values equal a later recomputation from the files
+            written = json.loads(json.dumps(record, default=str))
+            run = RunData(written, arrays, calc_states=adapter.calc_states, path=out)
+            write_run_metrics(out, init.get("evaluation_id"), compute_run_metrics(run, evaluation))
+            metrics_s = round(time.perf_counter() - m0, 2)
+        return {"event": "done", "run": run_id, "n_calc": record["n_calc"], "wall_s": record["wall_s"],
+                "metrics_s": metrics_s}
+
     send({"event": "ready", "pid": os.getpid()})
     for line in sys.stdin:
         request = json.loads(line)
@@ -76,24 +103,7 @@ def main() -> int:
         run_id = f"{init['arm']}/{request['cell']}/seed_{request['seed']}"
         t0 = time.perf_counter()
         try:
-            spec = run_spec(description, init["arm"], request["cell"], int(request["seed"]), request.get("hours"))
-            out.mkdir(parents=True, exist_ok=True)
-            (out / ERROR_FILE).unlink(missing_ok=True)
-            extra = {"freeze_id": init.get("freeze_id"), "arm_snapshot": init.get("arm_snapshot"),
-                     "imports": None}
-            record, arrays = execute_run(spec, adapter, out, extra=extra,
-                                         finalize=lambda rec: rec.update(imports=import_origins(init["owners"])))
-            metrics_s = None
-            if evaluation.metrics:
-                m0 = time.perf_counter()
-                # the record as written (JSON), so that these values equal a later recomputation from the files
-                written = json.loads(json.dumps(record, default=str))
-                run = RunData(written, arrays, calc_states=adapter.calc_states, path=out)
-                write_run_metrics(out, init.get("evaluation_id"), compute_run_metrics(run, evaluation))
-                metrics_s = round(time.perf_counter() - m0, 2)
-            send({"event": "done", "run": run_id, "n_calc": record["n_calc"], "wall_s": record["wall_s"],
-                  "metrics_s": metrics_s, "total_s": round(time.perf_counter() - t0, 1),
-                  "peak_rss_mb": peak_rss_mb()})
+            message = run_one(request, out, run_id, t0)
         except Exception as err:  # noqa: BLE001  a failed run is recorded, the lot goes on
             text = traceback.format_exc()
             print(text, file=sys.stderr, flush=True)
@@ -102,8 +112,10 @@ def main() -> int:
                 write_json_atomic(out / ERROR_FILE, {"run": run_id, "error": text})
             except OSError:
                 pass
-            send({"event": "failed", "run": run_id, "error": f"{type(err).__name__}: {err}",
-                  "total_s": round(time.perf_counter() - t0, 1), "peak_rss_mb": peak_rss_mb()})
+            message = {"event": "failed", "run": run_id, "error": f"{type(err).__name__}: {err}"}
+            del err                       # the traceback holds the frames of the failed run
+        gc.collect()                      # the run's objects form reference cycles: free them before the next run
+        send({**message, "total_s": round(time.perf_counter() - t0, 1), "peak_rss_mb": peak_rss_mb()})
     return 0
 
 
