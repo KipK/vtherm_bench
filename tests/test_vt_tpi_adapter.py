@@ -165,6 +165,22 @@ def test_kint_window_observer_measures_windows_with_kint_held(arm, tmp_path):
     assert learned and observer["windows_learned"] == len(learned)
     assert all(24.0 < w["t_start"] / 3600.0 < 27.0 for w in learned)
     for w in learned:
-        assert abs(w["kint_after"] / w["kint_before"] - w["ratio_bounded"]) < 1e-9
+        assert abs(w["kint_after"] / w["kint_before"] - w["step_expected"]) < 1e-9
         assert abs(w["ratio"] - w["target_rate"] / w["rate"]) < 1e-12
     assert learned[0]["kint_before"] == 0.6
+
+
+def test_kint_step_of_each_rule():
+    from types import SimpleNamespace
+
+    from vtbench.algorithms.vt_tpi import kint_rule, kint_step
+
+    step = SimpleNamespace(KINT_MAX_STEP=1.15)
+    mean = SimpleNamespace(KINT_ESTIMATE_MAX_RATIO=2.0, KINT_COUNT_START=1, KINT_START_WEIGHT=2, KINT_MAX_WEIGHT=50)
+    assert kint_rule(step) == "bounded_step" and kint_step(step, 1.15, 7) == 1.15
+    assert kint_rule(mean) == "weighted_mean"
+    assert kint_step(mean, 2.0, 1) == pytest.approx(2.0 ** (1.0 / 3.0))     # first window: weight 2
+    assert kint_step(mean, 2.0, 4) == pytest.approx(2.0 ** (1.0 / 6.0))     # three windows learned: weight 5
+    assert kint_step(mean, 2.0, 100) == pytest.approx(2.0 ** (1.0 / 51.0))  # weight capped at 50
+    with pytest.raises(ValueError):
+        kint_rule(SimpleNamespace())

@@ -2,12 +2,13 @@
 
 For a ``vt_tpi`` bench, per cell (``docs/vt_tpi_adapter.md``, section "Kint references"):
 
-- ``kint_fixed_point`` (reference 1, judges the learning): the Kint at which the median ratio of VT's Kint windows
-  equals 1 on the simulated plant, with that Kint held fixed. Each evaluation is a set of runs (one per seed) of the
+- ``kint_fixed_point`` (reference 1, judges the learning): the Kint at which the windows ratio statistic of the
+  arm's Kint rule equals 1 on the simulated plant, with that Kint held fixed: the median of the raw ratios for the
+  bounded-step rule, the geometric mean of the bounded ratios for the weighted-mean rule (``fixed_point_ratio``). Each evaluation is a set of runs (one per seed) of the
   reference arm with auto-TPI off, Kext at the plant's value, the cell's setpoint program and the Kint window observer
   of the adapter: the arm's own ``AutoTpiManager`` opens and closes the windows on the room trajectory, the adapter
   recomputes the ratio of each closed window as the arm does (``record.probes.kint_windows``). Search: from the
-  analytic value, steps of a factor ``expand`` until the median ratio changes side, then bisection on log Kint, then
+  analytic value, steps of a factor ``expand`` until that statistic changes side, then bisection on log Kint, then
   one run at the log-linear interpolation of the last bracket; ``max_evaluations`` Kint values at most.
 - ``kint_best_regulation`` (reference 2, judges the target closed-loop time): a sweep of Kint over ``factors`` of
   reference 1, auto-TPI off, Kext at the plant's value. Among the Kint whose overshoot after the setpoint rises is at
@@ -61,7 +62,7 @@ from .threads import THREAD_ENV
 REFERENCES_FILE = "references.json"
 REFERENCES_FORMAT = 1
 REFERENCE_CELL = "kint_reference"
-METHOD_VERSION = 2                # part of the study key: raise it when the search or the values change meaning
+METHOD_VERSION = 3                # part of the study key: raise it when the search or the values change meaning
 RUN_TIMEOUT_S = 1800.0            # a reference run (120 h, about 10 s) still running after this is recorded as failed
 TASK_FILE, RESULT_FILE, ERROR_FILE, LOG_FILE = "task.pickle", "result.json", "error.json", "run.log"
 
@@ -136,6 +137,7 @@ def summarise_run(run_dir: Path, comfort: dict, settled: dict) -> dict:
         "windows": [w for w in windows if w["outcome"] == "learned"],
         "windows_crossed": sum(1 for w in windows if w["outcome"] == "crossed_setpoint"),
         "observer_learning_active_end": observer["learning_active"],
+        "kint_rule": observer["kint_rule"],
         "closed_loop_time_min": observer["closed_loop_time_min"],
         "applied_kint_final": record["algorithm"]["final"]["kint"],
         "comfort": comfort_grid_b(run, **comfort), "settled": settled_regulation(run, **settled),
@@ -252,6 +254,22 @@ def ratio_spread(ratios: list[float]) -> dict:
     return {"n": int(len(xs)), "min": clean[0], "q25": clean[1], "median": clean[2], "q75": clean[3], "max": clean[4]}
 
 
+def fixed_point_ratio(rule: str, windows: list[dict]) -> float | None:
+    """The windows statistic whose value 1 makes the arm's Kint rule stationary: the median of the raw ratios
+    (bounded-step rule: a window steps Kint up or down by a bounded factor, so Kint settles where as many windows ask
+    for more as for less) or the geometric mean of the bounded ratios (weighted-mean rule: Kint is the geometric mean
+    of the bounded estimates). None: infinite median (the room did not rise in most windows) or no window."""
+    from .algorithms.vt_tpi import KINT_RULE_BOUNDED_STEP, KINT_RULE_WEIGHTED_MEAN
+
+    if not windows:
+        return None
+    if rule == KINT_RULE_BOUNDED_STEP:
+        return ratio_spread([w["ratio"] for w in windows])["median"]
+    if rule == KINT_RULE_WEIGHTED_MEAN:
+        return float(math.exp(np.mean([math.log(w["ratio_bounded"]) for w in windows])))
+    raise ReferenceError(f"unknown Kint rule '{rule}'")
+
+
 def _mean(values: list) -> float | None:
     xs = [float(v) for v in values if v is not None]
     return float(np.mean(xs)) if xs else None
@@ -316,7 +334,8 @@ def run_context(description, trees, arm: str) -> dict:
 
 
 def _fixed_point(evaluate: Callable[[list[float]], dict], k0: float, expand: float, max_evaluations: int) -> dict:
-    """Bracket then bisect log Kint on the side of the median window ratio (above 1: Kint too low)."""
+    """Bracket then bisect log Kint on the side of the windows ratio statistic of the arm's rule (``fixed_point_ratio``
+    of each point; above 1: Kint too low)."""
     points: list[dict] = []
 
     def g(k: float) -> dict:
@@ -325,13 +344,12 @@ def _fixed_point(evaluate: Callable[[list[float]], dict], k0: float, expand: flo
         return p
 
     def side(p: dict) -> str:
-        spread = p["spread"]
-        if not spread["n"]:
+        if not p["n_windows"]:
             # no learned window: the power stays saturated until the room is too close for a window: Kint too high
             return "high"
-        if spread["median"] is None:
+        if p["fixed_point_ratio"] is None:
             return "low"               # infinite median: the room did not rise in most windows
-        return "high" if spread["median"] <= 1.0 else "low"
+        return "high" if p["fixed_point_ratio"] <= 1.0 else "low"
 
     lo = hi = None
     k = k0
@@ -355,18 +373,18 @@ def _fixed_point(evaluate: Callable[[list[float]], dict], k0: float, expand: flo
             lo = p
         else:
             hi = p
-    m_lo = lo["spread"]["median"]
-    m_hi = hi["spread"]["median"]
+    m_lo = lo["fixed_point_ratio"]
+    m_hi = hi["fixed_point_ratio"]
     if m_hi is None or m_lo is None or not math.isfinite(m_lo) or m_hi <= 0:
         k_star = math.sqrt(lo["kint"] * hi["kint"])
         how = "geometric mean of the bracket"
     else:
         w = math.log(m_lo) / (math.log(m_lo) - math.log(m_hi))
         k_star = math.exp(math.log(lo["kint"]) + w * (math.log(hi["kint"]) - math.log(lo["kint"])))
-        how = "log-linear interpolation of the median ratio in the bracket"
+        how = "log-linear interpolation of the windows ratio statistic in the bracket"
     final = g(k_star)
     return {"value": k_star, "bracketed": True, "how": how, "bracket": [lo["kint"], hi["kint"]],
-            "at_value": final["spread"], "points": points}
+            "at_value": {**final["spread"], "fixed_point_ratio": final["fixed_point_ratio"]}, "points": points}
 
 
 def plateau_start(rows: list[dict], overshoot_max_c: float, tolerance: float) -> tuple[dict | None, dict | None]:
@@ -447,10 +465,16 @@ def run_study(inputs: dict, base, pool: RunPool, report: Callable) -> dict:
             runs = [r for r in results if r["kint"] == k]
             if any(r["closed_loop_time_min"] != t_cl for r in runs):
                 raise ReferenceError(f"the observer's closed-loop time differs from {t_cl} min")
-            spread = ratio_spread([w["ratio"] for r in runs for w in r["windows"]])
+            windows = [w for r in runs for w in r["windows"]]
+            rules = {r["kint_rule"] for r in runs}
+            if len(rules) != 1:
+                raise ReferenceError(f"the reference runs disagree on the arm's Kint rule: {sorted(rules)}")
+            rule = rules.pop()
+            spread = ratio_spread([w["ratio"] for w in windows])
             cache[k] = {
-                "kint": k, "factor": (k / k_ref[0]) if k_ref else None,
+                "kint": k, "factor": (k / k_ref[0]) if k_ref else None, "kint_rule": rule,
                 "spread": spread, "median_ratio": spread["median"], "n_windows": spread["n"],
+                "fixed_point_ratio": fixed_point_ratio(rule, windows),
                 "windows_crossed": sum(r["windows_crossed"] for r in runs),
                 "lateness_min": _mean([r["comfort"]["lateness_min"] for r in runs]),
                 "overshoot": _mean([r["comfort"]["overshoot"] for r in runs]),
@@ -459,8 +483,8 @@ def run_study(inputs: dict, base, pool: RunPool, report: Callable) -> dict:
                 "rms": _mean([r["settled"]["rms"] for r in runs]),
                 "window_min_median": (float(np.median([w["elapsed_min"] for r in runs for w in r["windows"]]))
                                       if spread["n"] else None),
-                # the observer's Kint step equals the recomputed bounded ratio (same window values as the product)
-                "product_step_check": max([abs(w["kint_after"] / w["kint_before"] - w["ratio_bounded"])
+                # the observer's Kint step equals the step recomputed with the arm's rule (same window values as the product)
+                "product_step_check": max([abs(w["kint_after"] / w["kint_before"] - w["step_expected"])
                                            for r in runs for w in r["windows"]] or [0.0]),
                 "observer_session_ended": any(not r["observer_learning_active_end"] for r in runs),
                 "applied_kint_final": sorted({r["applied_kint_final"] for r in runs}),

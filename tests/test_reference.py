@@ -30,8 +30,8 @@ def test_ratio_spread_counts_a_still_room_as_infinite():
     assert ratio_spread([])["median"] is None
 
 
-def _point(k: float, median: float | None) -> dict:
-    return {"kint": k, "spread": {"median": median, "n": 0 if median is None else 10}}
+def _point(k: float, statistic: float | None) -> dict:
+    return {"kint": k, "fixed_point_ratio": statistic, "n_windows": 0 if statistic is None else 10, "spread": {}}
 
 
 def test_fixed_point_brackets_then_bisects_log_kint():
@@ -136,3 +136,13 @@ def test_a_run_process_past_the_timeout_is_killed_and_recorded(tmp_path):
     with pytest.raises(ReferenceError, match="timeout"):
         pool._execute([(tmp_path / "slow", {"kind": "run"})])
     assert json.loads((tmp_path / "slow" / "error.json").read_text())["exit_code"] is None
+
+
+def test_fixed_point_ratio_follows_the_arm_rule():
+    from vtbench.reference import fixed_point_ratio
+
+    windows = [{"ratio": 4.0, "ratio_bounded": 2.0}, {"ratio": 0.9, "ratio_bounded": 0.9},
+               {"ratio": 0.8, "ratio_bounded": 0.8}]
+    assert fixed_point_ratio("bounded_step", windows) == pytest.approx(0.9)
+    assert fixed_point_ratio("weighted_mean", windows) == pytest.approx((2.0 * 0.9 * 0.8) ** (1.0 / 3.0))
+    assert fixed_point_ratio("weighted_mean", []) is None

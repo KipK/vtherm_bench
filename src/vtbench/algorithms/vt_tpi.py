@@ -70,11 +70,15 @@ CYCLE_END_FIELDS = ("t", "realised_power", "learning_active", "kint_learned", "k
                     "kext_samples", "status")
 # One row per Kint window closed by the observer (times in s from the start, temperatures in C, rates in C/h):
 # start and end values read from the observer's window state, the ratio recomputed as the arm's
-# ``_learn_kint_from_window`` computes it (``ratio``: target rate / rate; ``ratio_bounded``: within the arm's maximum
-# step), and the observer's Kint before and after the window (its step shows the product used the same ratio).
+# ``_learn_kint_from_window`` computes it (``ratio``: target rate / rate; ``ratio_bounded``: within the arm's bound;
+# ``step_expected``: the Kint factor the arm's rule applies, see ``kint_rule``), and the observer's Kint before and
+# after the window (its step shows the product used the same ratio).
 KINT_WINDOW_FIELDS = ("t_start", "t_end", "start_temp", "end_temp", "setpoint", "elapsed_min", "planned_min",
-                      "mean_gap", "rate", "target_rate", "ratio", "ratio_bounded", "kint_before", "kint_after",
-                      "outcome")
+                      "mean_gap", "rate", "target_rate", "ratio", "ratio_bounded", "step_expected", "kint_before",
+                      "kint_after", "outcome")
+# Kint update rules of VT's auto-TPI (``kint_rule``)
+KINT_RULE_BOUNDED_STEP = "bounded_step"
+KINT_RULE_WEIGHTED_MEAN = "weighted_mean"
 OBSERVER_SUFFIX = "_kint_window_observer"
 
 
@@ -83,6 +87,30 @@ def _f(x) -> float:
         return float(x)
     except (TypeError, ValueError):
         return float("nan")
+
+
+def kint_rule(vt_manager) -> str:
+    """The Kint update of the arm's ``_learn_kint_from_window``: ``bounded_step`` (each window multiplies Kint by its
+    ratio bounded by ``KINT_MAX_STEP``) or ``weighted_mean`` (Kint is the weighted geometric mean of the window
+    estimates Kint x ratio, bounded by ``KINT_ESTIMATE_MAX_RATIO``, the starting Kint counting for
+    ``KINT_START_WEIGHT`` windows, the weight capped at ``KINT_MAX_WEIGHT``)."""
+    if hasattr(vt_manager, "KINT_ESTIMATE_MAX_RATIO"):
+        return KINT_RULE_WEIGHTED_MEAN
+    if hasattr(vt_manager, "KINT_MAX_STEP"):
+        return KINT_RULE_BOUNDED_STEP
+    raise ValueError("the arm's auto_tpi_manager has neither KINT_MAX_STEP nor KINT_ESTIMATE_MAX_RATIO: "
+                     "adapt kint_rule in vt_tpi.py to its Kint rule")
+
+
+def kint_step(vt_manager, bounded_ratio: float, windows_counter_before: int) -> float:
+    """The factor the arm's Kint rule applies to Kint for a window of this bounded ratio, given the arm's Kint window
+    counter before the window (``coeff_indoor_autolearn``, which starts at ``KINT_COUNT_START``); MIN/MAX_KINT
+    clamps aside."""
+    if kint_rule(vt_manager) == KINT_RULE_BOUNDED_STEP:
+        return bounded_ratio
+    learned = max(0, windows_counter_before - int(vt_manager.KINT_COUNT_START))
+    weight = min(learned + int(vt_manager.KINT_START_WEIGHT), int(vt_manager.KINT_MAX_WEIGHT))
+    return bounded_ratio ** (1.0 / (weight + 1))
 
 
 def _status_kind(status: Any) -> str:
@@ -320,17 +348,18 @@ class VtTpiHandler(ProductHandlerDriver):
         t_start = start_dt.timestamp() - WALL_ORIGIN
         end_temp, target = float(o._current_temp_in), float(o._current_target_temp)
         elapsed_min = (t_end - t_start) / 60.0
-        # As the arm's _learn_kint_from_window (heating): mean gap, rates, ratio and its bounds.
+        # As the arm's _learn_kint_from_window (heating): mean gap, rates, ratio, its bounds and the Kint step.
         cool = o.state.last_state == "cool"
         mean_gap = ((start_temp + end_temp) / 2.0 - target) if cool else (target - (start_temp + end_temp) / 2.0)
         rate = ((start_temp - end_temp) if cool else (end_temp - start_temp)) / (elapsed_min / 60.0)
         target_rate = mean_gap / (o.closed_loop_time_min / 60.0)
-        max_step = float(vt_manager.KINT_MAX_STEP)
+        bound = float(vt_manager.KINT_ESTIMATE_MAX_RATIO if kint_rule(vt_manager) == KINT_RULE_WEIGHTED_MEAN
+                      else vt_manager.KINT_MAX_STEP)
         ratio = target_rate / rate if rate > 0 else float("inf")
-        bounded = min(max_step, max(1.0 / max_step, ratio if rate > 0 else max_step))
+        bounded = min(bound, max(1.0 / bound, ratio if rate > 0 else bound))
         self._window_rows.append([
             t_start, t_end, float(start_temp), end_temp, target, elapsed_min, float(planned_min), mean_gap, rate,
-            target_rate, ratio if rate > 0 else None, bounded, kint, current[2],
+            target_rate, ratio if rate > 0 else None, bounded, kint_step(vt_manager, bounded, count), kint, current[2],
             "learned" if learned else "crossed_setpoint"])
 
     # -- services --------------------------------------------------------------------------------------------------
@@ -398,9 +427,12 @@ class VtTpiHandler(ProductHandlerDriver):
         }
 
     def _observer_summary(self) -> dict:
+        from custom_components.versatile_thermostat import auto_tpi_manager as vt_manager
+
         o = self.observer
         outcomes = [row[-1] for row in self._window_rows]
         return {"learning_active": bool(o.learning_active), "kint": float(o.state.coeff_indoor_heat),
+                "kint_rule": kint_rule(vt_manager),
                 "windows_learned": outcomes.count("learned"), "windows_crossed": outcomes.count("crossed_setpoint"),
                 "closed_loop_time_min": float(o.closed_loop_time_min)}
 

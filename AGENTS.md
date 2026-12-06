@@ -347,8 +347,9 @@ the function in `metrics:` with `function: <name>`. Example: `slow_room_b_episod
 
 `vtbench reference <bench>` (vt_tpi benches) measures per cell, by short simulations of the cell's plant with the
 reference arm (auto-TPI off, Kext at the plant's value, the cell's setpoint program, 120 h, the bench's seeds):
-`kint_fixed_point` (reference 1: the Kint at which the median ratio of VT's own Kint windows equals 1, Kint held
-fixed; bisection on log Kint, 8 Kint values at most), `kint_best_regulation` (reference 2: the start of the lateness
+`kint_fixed_point` (reference 1: the Kint at which VT's own Kint windows leave the arm's Kint rule stationary, Kint
+held fixed: median raw ratio 1 for the bounded-step rule, geometric mean of the bounded ratios 1 for the weighted-mean
+rule; bisection on log Kint, 8 Kint values at most), `kint_best_regulation` (reference 2: the start of the lateness
 plateau, the smallest Kint whose lateness after the setpoint rises is within 10 % of the minimal lateness, among the
 Kint with overshoot <= 0.15 C, over a sweep of about 8 Kint around reference 1), `kint_min_lateness` (the Kint of
 the minimal lateness, reported), `kint_analytic`, `kint_analytic_window` (indicators) and `kext_plant`. Method and what is real VT code:

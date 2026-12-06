@@ -109,8 +109,12 @@ Measured per cell by short simulations of the cell's plant (`src/vtbench/referen
 `<bench>/references.json` (part of the evaluation freeze: new values keep the runs, change the evaluation id) and read
 by the metrics as `reference.<name>`:
 
-- `kint_fixed_point` (reference 1, judges the learning): the Kint at which the median ratio of VT's Kint windows,
-  as VT computes it (`target_rate / rate`), equals 1 on the simulated plant with that Kint held fixed.
+- `kint_fixed_point` (reference 1, judges the learning): the Kint at which VT's Kint windows, as VT computes their
+  ratio (`target_rate / rate`), leave the arm's Kint rule stationary on the simulated plant with that Kint held
+  fixed: the median of the raw ratios equals 1 for the bounded-step rule (`KINT_MAX_STEP`: each window multiplies
+  Kint by its bounded ratio), the geometric mean of the bounded ratios equals 1 for the weighted-mean rule
+  (`KINT_ESTIMATE_MAX_RATIO`: Kint is the weighted geometric mean of the bounded window estimates). The rule is
+  read from the arm's `auto_tpi_manager` (`kint_rule` of `vt_tpi.py`; an arm with neither constant stops the run).
 - `kint_best_regulation` (reference 2, judges the target closed-loop time): over a sweep of Kint (factors 0.354 to 4
   of reference 1), among the Kint whose `comfort_grid_b.overshoot` is at most 0.15 C, the minimal
   `comfort_grid_b.lateness_min` is found (ties broken by `settled_regulation.rms`); reference 2 is the start of the
@@ -153,14 +157,17 @@ How reference 1 holds Kint while measuring windows (option `kint_window_observer
 - The bench's own part: at each cycle end (after the observer's callback) it reads the observer's window state
   (`_kint_window_start`: start time, room temperature, planned duration; the Kint window counter; the room temperature
   and setpoint it holds) and, when a window was used for learning, records start and end values and recomputes the
-  ratio with the arm's formula (mean gap / T_cl over the measured rate; `KINT_MAX_STEP` of the arm for the bounded
-  ratio): `record.probes.kint_windows` (`kint_window_fields`). Check: the observer's Kint step over each window equals
-  the recomputed bounded ratio (`product_step_check` in `references.json`, 0 within rounding). Windows the arm does not
-  learn from (crossed setpoint, closed by a saturated or invalid cycle) are not in the median (the crossed ones are
-  counted).
-- The search: median of the pooled raw ratios per Kint (a window whose room did not rise counts as an infinite ratio;
+  ratio with the arm's formula (mean gap / T_cl over the measured rate; the arm's bound for the bounded ratio) and the
+  Kint factor its rule applies (`step_expected`: the bounded ratio, or for the weighted-mean rule the bounded ratio to
+  the power 1 / (weight + 1) with weight = windows already learned + `KINT_START_WEIGHT`, capped at
+  `KINT_MAX_WEIGHT`): `record.probes.kint_windows` (`kint_window_fields`). Check: the observer's Kint step over each
+  window equals `step_expected` (`product_step_check` in `references.json`, 0 within rounding). Windows the arm does not
+  learn from (crossed setpoint, closed by a saturated or invalid cycle) are not in the statistic (the crossed ones
+  are counted).
+- The search: the statistic of the arm's rule over the pooled windows per Kint (`fixed_point_ratio`; for the median, a
+  window whose room did not rise counts as an infinite ratio;
   a Kint without any learned window counts as too high: the power stays saturated until the room is too close for a
-  window); from the analytic value, steps of a factor 2 until the median changes side of 1, bisection on log Kint, then
+  window); from the analytic value, steps of a factor 2 until the statistic changes side of 1, bisection on log Kint, then
   one run at the log-linear interpolation of the last bracket: 8 Kint values at most. `references.json` keeps every
   evaluated Kint with the spread of its ratios (min, quartiles, max, count) and the windows (seed, start, duration,
   temperatures, ratio).
