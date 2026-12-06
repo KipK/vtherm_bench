@@ -4,8 +4,10 @@
 
 - ``runs``: what can change a run: the description without its evaluation and documentation sections, the files of the
   arms (patches, archives), every arm and dependency snapshot, the catalog entries of the cells, the simulation code of
-  the tool (without the modules of the other algorithm adapters) and the Python environment. Its hash is the freeze id, which names the run data: a lot skips the runs
-  already recorded under it.
+  the tool (simulation engine, description, catalog and arm code, the bench's algorithm adapter; not the modules of
+  the other adapters) and the Python environment. Its hash is the freeze id, which names the run data: a lot skips
+  the runs already recorded under it. The orchestration (``runner/``: processes, scheduling, progress, memory watch)
+  and the report are outside it: they decide where and when a run executes, not what it computes (tests cover them).
 - ``evaluation``: what can change the evaluation of the same runs: the evaluation sections of the description, the
   bench's ``metrics.py``, its ``references.json`` (reference values measured by ``vtbench reference``) and the metric
   and evaluation code of the tool. Its hash is the evaluation id.
@@ -34,9 +36,9 @@ FREEZE_FILE_NAME = "freeze.json"
 KEY_PACKAGES = ("numpy", "scipy", "homeassistant")
 # Parts of the tool source (relative to the package root) that compute metrics and verdicts: they never change a run.
 EVALUATION_CODE = ("metrics/", "evaluation/")
-# Parts of the tool source that change neither a run nor an evaluation (command line, reports, checks, the reference
-# measurement: its values enter the evaluation through the bench's references.json).
-OTHER_CODE = ("cli.py", "freeze.py", "trace_diff.py", "report/", "reference.py")
+# Parts of the tool source that change neither a run nor an evaluation (command line, orchestration of the runs,
+# reports, checks, the reference measurement: its values enter the evaluation through the bench's references.json).
+OTHER_CODE = ("cli.py", "freeze.py", "trace_diff.py", "runner/", "report/", "reference.py")
 CATALOG_KINDS = (("plants", "plant"), ("emitters", "emitter"), ("sensors", "sensor"), ("actuators", "actuator"))
 
 

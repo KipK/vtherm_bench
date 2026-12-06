@@ -92,3 +92,14 @@ def test_freeze_id_follows_the_run_inputs_only(bench, source_repo, tmp_path):
     # an arm change is a run input
     (bench / "bench.yaml").write_text(BENCH_YAML.replace("current: {ref: main}", "current: {ref: main, note: x}"))
     assert check_freeze(load_description(bench), trees).current_id != fid
+
+
+def test_freeze_scope_of_the_tool_source():
+    from vtbench.freeze import _is_evaluation_code, _is_simulation_code
+
+    # orchestration, report and command line never change a run: outside the freeze id
+    for rel in ("runner/__init__.py", "runner/worker.py", "report/__init__.py", "cli.py", "reference.py"):
+        assert not _is_simulation_code(rel) and not _is_evaluation_code(rel), rel
+    for rel in ("simulation/run.py", "algorithms/smartpi.py", "description/cells.py", "catalog/__init__.py"):
+        assert _is_simulation_code(rel), rel
+    assert _is_evaluation_code("metrics/library.py") and not _is_simulation_code("evaluation/rules.py")

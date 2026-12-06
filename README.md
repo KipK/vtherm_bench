@@ -69,7 +69,8 @@ A run of 288 simulated hours takes about 85 s (legacy bench replica) to 10 min (
 identification jobs).
 
 The freeze has two parts (`freeze.json`): the run inputs (description without its evaluation sections, arm files,
-snapshots, catalog entries, simulation code, environment), whose hash is the freeze id naming the run data, and the
+snapshots, catalog entries, simulation code (not the command line, the run orchestration in `runner/` nor the
+report), environment), whose hash is the freeze id naming the run data, and the
 evaluation inputs (evaluation sections, the bench's `metrics.py`, metric and evaluation code). Changing a rule after a
 lot needs a refreeze (logged in `evaluation_changes`), not new runs. Evaluation grammar, metrics and outputs:
 `docs/evaluation.md`.

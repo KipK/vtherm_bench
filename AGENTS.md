@@ -60,7 +60,11 @@ Freeze and refreeze:
   Fix: `vtbench freeze <bench>` again (no confirmation).
 - A change of run inputs (arms, refs, patches, dependencies, cells, seeds, `duration_h`, `clock`,
   `algorithm_options`, `handler`, catalog entries, simulation code, environment) gives a NEW freeze id: a new lot
-  folder and the whole lot reruns.
+  folder and the whole lot reruns. Simulation code = every module of `src/vtbench/` except the command line
+  (`cli.py`), the orchestration (`runner/`: worker processes, scheduling, progress, memory watch), the report
+  (`report/`), `freeze.py`, `trace_diff.py`, `reference.py` (none of them changes a run), the metric and evaluation
+  code (evaluation part) and the adapters of other algorithms. A change of these modules only needs a refreeze (the
+  hash of the whole tool source is recorded too), with the same ids.
 - A change of evaluation only (`metrics`, `tables`, `rules`, `precondition`, `validity`, `reported_cells`,
   `evaluation`, `metrics.py`, `references.json`, metric/evaluation code) keeps the freeze id: refreeze, the runs stay valid, `eval`
   recomputes the metrics from the traces; logged in `evaluation_changes` of `freeze.json`. State such a change in the
