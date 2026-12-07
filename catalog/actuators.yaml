@@ -75,3 +75,10 @@ valve_linear_6_60_cycle_10min:
   note: >
     the same valve as valve_linear_6_60_vt_remap_cycle_10min with VT's default opening settings (no remap): the
     opening range is left to the algorithm
+valve_trv_7_15_cycle_30min:
+  kind: valve
+  cycle_min: 30.0
+  valve_min_change_percent: 0.0
+  valve_min_period_min: 0
+  emission_curve: [[0, 0], [7, 0], [15, 90], [100, 100]]
+  note: the 7 % / 15 % thermostatic radiator valve with a 30 min cycle; VT valve defaults

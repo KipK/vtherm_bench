@@ -289,7 +289,8 @@ what the grammar cannot express): `pulses_direct_start`, `calibration_by_pulses`
   percent, every change applied; optional `valve_min_change_percent` and `valve_min_period_min` = VT's regulation dpercent and period).
   Shaped valves (kind `valve`, same optional fields, plus the fields below) add what the valve does with the opening:
   `valve_trv_7_15_cycle_10min` (thermostatic radiator valve: no heat up to 7 % opening, 90 % of the heat at 15 %, full
-  heat at 100 %: SmartPI's default two-slope curve), `valve_trv_10_22_cycle_10min` (10 % / 22 %),
+  heat at 100 %: SmartPI's default two-slope curve), `valve_trv_7_15_cycle_30min` (the same valve, 30 min cycle),
+  `valve_trv_10_22_cycle_10min` (10 % / 22 %),
   `valve_trv_7_15_backlash_1_cycle_10min` (the 7/15 valve with a 1 % mechanical play),
   `valve_linear_6_60_vt_remap_cycle_10min` (no heat up to 6 % opening, linear to full heat at 60 %; VT's opening remap
   set to min 6 / max 60), `valve_linear_6_60_cycle_10min` (the same valve with VT's default opening settings).
