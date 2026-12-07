@@ -276,12 +276,14 @@ what the grammar cannot express): `pulses_direct_start`, `calibration_by_pulses`
   `two_node_mass_tau_3h_286h` (two-node room, 1500 W, heavy mass node, time constants 3.2 h and 286 h, a 0.045
   C/min); `one_node_light_tau_315min` (air node only, 1500 W, time constant 315 min, a 0.154 C/min).
 - emitters: `delay_70s_lag_520s` (70 s pure delay then one 520 s first-order lag: electric convector class);
-  `delay_170s_lag_340s`; `delay_300s_lag_1500s` (slow emitter); `delay_132s_lag_132s` (fast emitter).
+  `delay_170s_lag_340s`; `delay_300s_lag_1500s` (slow emitter); `delay_132s_lag_132s` (fast emitter);
+  `delay_1200s_lags_1800s_7200s` (underfloor heating in a screed class, response first moment 2.8 h).
 - sensors: `precise_0p01_noise_0p02_heartbeat_10min` (0.01 C resolution, +-0.02 C uniform noise, report on change at
   most every 30 s, 10 min heartbeat); `precise_0p01_no_noise_heartbeat_5min` (the same without noise, 5 min
   heartbeat); `coarse_0p1_noise_0p05_heartbeat_30min` (0.1 C, +-0.05 C uniform noise, reported on every change of its
   value, 30 min heartbeat).
-- actuators: `switch_cycle_10min`, `switch_cycle_4min` (one on/off switch driven by the VT cycle scheduler);
+- actuators: `switch_cycle_10min`, `switch_cycle_4min`, `switch_cycle_30min` (one on/off switch driven by the VT
+  cycle scheduler; 30 min: long cycle of a slow emitter);
   `valve_whole_percent_cycle_10min` (kind `valve`: one linear valve, its opening is the share of the heater power;
   VT thermostat over a valve with its valve defaults: the command rounded to a whole percent, every change applied;
   optional `valve_min_change_percent` and `valve_min_period_min` = VT's regulation dpercent and period).

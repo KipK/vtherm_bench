@@ -15,3 +15,7 @@ delay_132s_lag_132s:
   delay_s: 132.0
   lags_s: [132.0]
   note: fast emitter, response first moment 264 s
+delay_1200s_lags_1800s_7200s:
+  delay_s: 1200.0
+  lags_s: [1800.0, 7200.0]
+  note: underfloor heating in a screed class, response first moment 10200 s
