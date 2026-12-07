@@ -6,7 +6,10 @@ Three kinds of data:
   end: air and setpoint at the last point at or before each grid time, energy interpolated linearly.
 - calculation channels: one row per algorithm calculation, numeric, named by the algorithm adapter; categorical values
   are coded by order of first appearance (code tables kept in the record).
-- events and probes: cycles (start, end, realised power, full), counters, algorithm probes (``probes`` mapping).
+- events and probes: cycles (start, end, realised power, full), counters, algorithm probes (``probes`` mapping);
+- valve moves (valve actuators only): one row per change of the valve, ``valve_t`` (s), ``valve_command`` (physical
+  opening sent to the valve, %), ``valve_plug`` (plug position after the play, %), ``valve_heat`` (share of the
+  heater power reaching the emitter, %); the first row is the closed valve at t = 0.
 """
 
 from __future__ import annotations
@@ -35,6 +38,9 @@ class Recorder:
         self.cycles: list[tuple] = []
         self._cycle_t0: float | None = None
         self.probes: dict[str, Any] = {}
+        # Moves of the valve of a valve actuator (rows [t s, physical opening %, plug position %, heat share %],
+        # the list of the valve command); None for a switch.
+        self.valve_moves: list[list[float]] | None = None
 
     # -- plant trace ---------------------------------------------------------------------------------------------
     def plant_point(self, t: float, air: float, setpoint: float | None, energy_step_j: float, switch_on: bool) -> None:
@@ -82,7 +88,7 @@ class Recorder:
                 else np.zeros((0, len(self.calc_fields))))
         cycles = np.asarray([[c[0], c[1], np.nan if c[2] is None else c[2], float(c[3])] for c in self.cycles],
                             dtype=np.float64).reshape(-1, 4)
-        return {
+        arrays = {
             "grid_t": g["t"].astype(np.float64), "grid_air": g["air"].astype(np.float32),
             "grid_setpoint": g["setpoint"].astype(np.float32), "grid_energy_j": g["energy_j"].astype(np.float64),
             "trace_t": np.asarray(self.trace_t, dtype=np.float64), "trace_air": np.asarray(self.trace_air, dtype=np.float64),
@@ -90,6 +96,11 @@ class Recorder:
             "calc": calc, "calc_fields": np.asarray(self.calc_fields),
             "cycles": cycles, "cycle_fields": np.asarray(("t_start", "t_end", "realised_power", "full")),
         }
+        if self.valve_moves is not None:
+            moves = np.asarray(self.valve_moves, dtype=np.float64).reshape(-1, 4)
+            arrays.update({"valve_t": moves[:, 0], "valve_command": moves[:, 1], "valve_plug": moves[:, 2],
+                           "valve_heat": moves[:, 3]})
+        return arrays
 
 
 def write_run(out_dir: Path, arrays: dict[str, np.ndarray], record: dict) -> None:

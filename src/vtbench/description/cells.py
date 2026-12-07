@@ -13,6 +13,7 @@ from ..simulation.spec import (
     RoomSpec,
     RunSpec,
     SensorSpec,
+    ShapedValveSpec,
     StartSpec,
 )
 from .schema import BenchDescription, CellSpec, DescriptionError, merge_options
@@ -51,17 +52,69 @@ def _sensor(name: str) -> SensorSpec:
     )
 
 
+VALVE_SHAPE_FIELDS = ("emission_curve", "min_opening_degree", "max_opening_degree", "opening_threshold",
+                      "max_closing_degree", "backlash_percent")
+
+
+def _whole_percent(name: str, field: str, value) -> int:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) != int(value) \
+            or not 0 <= int(value) <= 100:
+        raise DescriptionError(f"actuator {name}: {field} must be a whole percent from 0 to 100, got {value!r}")
+    return int(value)
+
+
+def _emission_curve(name: str, points) -> tuple[tuple[float, float], ...]:
+    """Validated emission curve: pairs (opening %, heat share %), the first at 0 %, the last at 100 %, openings
+    strictly increasing, shares from 0 to 100 and not decreasing."""
+    bad = f"actuator {name}: emission_curve"
+    if not isinstance(points, (list, tuple)) or len(points) < 2:
+        raise DescriptionError(f"{bad} must hold at least two points [opening %, heat share %]")
+    curve = []
+    for point in points:
+        if not isinstance(point, (list, tuple)) or len(point) != 2 \
+                or any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in point):
+            raise DescriptionError(f"{bad}: each point is [opening %, heat share %], got {point!r}")
+        curve.append((float(point[0]), float(point[1])))
+    if curve[0][0] != 0.0 or curve[-1][0] != 100.0:
+        raise DescriptionError(f"{bad} must start at opening 0 and end at opening 100")
+    if any(b[0] <= a[0] for a, b in zip(curve, curve[1:])):
+        raise DescriptionError(f"{bad}: openings must be strictly increasing")
+    if any(not 0.0 <= y <= 100.0 for _x, y in curve) or any(b[1] < a[1] for a, b in zip(curve, curve[1:])):
+        raise DescriptionError(f"{bad}: heat shares must be within 0..100 and not decreasing")
+    return tuple(curve)
+
+
+def _shaped_valve(name: str, e: dict) -> dict:
+    """The fields of a ``ShapedValveSpec`` held by a valve entry (empty: a plain valve)."""
+    out: dict = {}
+    if e.get("emission_curve") is not None:
+        out["emission_curve"] = _emission_curve(name, e["emission_curve"])
+    for field in ("min_opening_degree", "max_opening_degree", "opening_threshold", "max_closing_degree"):
+        if e.get(field) is not None:
+            out[field] = _whole_percent(name, field, e[field])
+    if out.get("min_opening_degree", 0) >= out.get("max_opening_degree", 100):
+        raise DescriptionError(f"actuator {name}: min_opening_degree must be below max_opening_degree")
+    if e.get("backlash_percent") is not None:
+        play = e["backlash_percent"]
+        if isinstance(play, bool) or not isinstance(play, (int, float)) or not 0.0 <= float(play) < 100.0:
+            raise DescriptionError(f"actuator {name}: backlash_percent must be a number from 0 to below 100")
+        out["backlash_percent"] = float(play)
+    return out
+
+
 def _actuator(name: str) -> ActuatorSpec:
     e = catalog.entry("actuators", name)
     kind = e["kind"]
     if kind == "switch":
-        if "valve_min_change_percent" in e or "valve_min_period_min" in e:
+        if "valve_min_change_percent" in e or "valve_min_period_min" in e or any(f in e for f in VALVE_SHAPE_FIELDS):
             raise DescriptionError(f"actuator {name}: the valve settings belong to a valve actuator")
         return ActuatorSpec(kind="switch", cycle_min=float(e["cycle_min"]))
     if kind == "valve":
-        return ActuatorSpec(kind="valve", cycle_min=float(e["cycle_min"]),
-                            valve_min_change_percent=float(e.get("valve_min_change_percent", 0.0)),
-                            valve_min_period_min=int(e.get("valve_min_period_min", 0)))
+        base = dict(kind="valve", cycle_min=float(e["cycle_min"]),
+                    valve_min_change_percent=float(e.get("valve_min_change_percent", 0.0)),
+                    valve_min_period_min=int(e.get("valve_min_period_min", 0)))
+        shape = _shaped_valve(name, e)
+        return ShapedValveSpec(**base, **shape) if shape else ActuatorSpec(**base)
     raise DescriptionError(f"actuator {name}: kind switch or valve")
 
 

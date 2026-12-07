@@ -287,9 +287,33 @@ what the grammar cannot express): `pulses_direct_start`, `calibration_by_pulses`
   `valve_whole_percent_cycle_10min`, `valve_whole_percent_cycle_30min` (kind `valve`: one linear valve, its opening is
   the share of the heater power; VT thermostat over a valve with its valve defaults: the command rounded to a whole
   percent, every change applied; optional `valve_min_change_percent` and `valve_min_period_min` = VT's regulation dpercent and period).
+  Shaped valves (kind `valve`, same optional fields, plus the fields below) add what the valve does with the opening:
+  `valve_trv_7_15_cycle_10min` (thermostatic radiator valve: no heat up to 7 % opening, 90 % of the heat at 15 %, full
+  heat at 100 %: SmartPI's default two-slope curve), `valve_trv_10_22_cycle_10min` (10 % / 22 %),
+  `valve_trv_7_15_backlash_1_cycle_10min` (the 7/15 valve with a 1 % mechanical play),
+  `valve_linear_6_60_vt_remap_cycle_10min` (no heat up to 6 % opening, linear to full heat at 60 %; VT's opening remap
+  set to min 6 / max 60), `valve_linear_6_60_cycle_10min` (the same valve with VT's default opening settings).
 
-Engine support today: plant kinds `one_node`/`two_node`, actuator kinds `switch` and `valve` (the valve with the
-default opening settings, no sleep mode; SmartPI and VT TPI both drive it), constant or stepped outdoor, daily
+Valve chain, in this order (a plain valve has none of the fields, which are part of the run specification only when
+set, so plain valve specs and entry hashes stay what they were):
+1. VT thermostat: whole-percent command (`round(on_percent x 100)`, dpercent and period filters).
+2. `min_opening_degree`, `max_opening_degree`, `opening_threshold`, `max_closing_degree` (whole percents; a setting left
+   out keeps VT's default 0, 100, 0, 100): VT's `calculate_opening_closing_degree` then the valve's 0..100 clamp and
+   rounding (replica `vt_opening_degree`, the physical opening sent to the valve; another rounding after the first).
+   The underlying valve exposes the values in the private attributes SmartPI's valve check reads, and `_has_valve_control`
+   as VT sets it (threshold != 0, max closing != 100, or a minimal/maximal degree listed).
+3. `backlash_percent` (total play width, % of the stroke): classic backlash operator. The plug stays while the command
+   stays within half the play of it; a command beyond drags it along half the play behind the command; command 0 closes
+   it and command 100 opens it fully (hard stops); the plug starts closed.
+4. `emission_curve`: points `[opening %, heat share %]`, first at opening 0, last at 100, openings strictly increasing,
+   shares within 0..100 and not decreasing, piecewise linear: the share of the heater power that reaches the emitter at
+   the plug position (the plant's power factor). Without it the share is the plug position (linear valve).
+The realised power of a cycle that the algorithm receives stays the time-weighted opening VT retained (step 1), not the
+heat share. A valve run records the moves of the valve (`valve.t`, `valve.command` = physical opening, `valve.plug`, `valve.heat`
+channels, section below).
+
+Engine support today: plant kinds `one_node`/`two_node`, actuator kinds `switch` and `valve` (VT's opening settings,
+a play and an emission curve optional, no sleep mode; SmartPI and VT TPI both drive it), constant or stepped outdoor, daily
 setpoint, timed plant changes. A valve run follows VT's `ThermostatOverValve` (`vt_replica/valve.py`: period gate
 and 20 s deferred recalculation, whole-percent command filter) and the valve path of the cycle scheduler (command
 applied at once inside the running cycle, realised power weighted over the cycle). A
@@ -299,7 +323,9 @@ name. Never edit an entry used by a frozen bench (it changes its freeze).
 ## Metrics, rules, bench-local metrics
 
 Library metrics (`params` times in hours from the run start, `to_h: null` = end of run); channels a metric reads are
-`grid.*` (1-min plant grid: `t, air, setpoint, energy_j`), `calc.*` (one value per algorithm calculation: `t, air,
+`grid.*` (1-min plant grid: `t, air, setpoint, energy_j`), `valve.*` (valve actuators only, one value per change of
+the valve: `t` s, `command` physical opening sent to the valve %, `plug` plug position %, `heat` share of the heater
+power reaching the emitter %; the first row is the closed valve at t = 0), `calc.*` (one value per algorithm calculation: `t, air,
 published, setpoint, kp, ki, integral, u_ff, on_percent, integral_mode, a, b, u_cmd, u_p, in_deadband, in_core_band,
 hvac_off, integral_hold_source, deadband_p_mode, b_history_len, b_windows_seen, b_windows_dropped, b_held,
 b_ok_count`), `state.*` (`guard_cut`, `deadband_integral`), `record.*` (run record paths) and `reference.*` (values of
@@ -320,6 +346,7 @@ stops the run with the arm and the key or attribute.
 | `b_episode_counters` | `count, seen, dropped, dropped_share_overall, dropped_share_mean, seen_per_episode, cut_share, held_end` | `record.probes.estimator_state.end` |
 | `pulse_comfort` (`kind` all\|learning\|calibration, `from_h`, `to_h`, `after_min`, `above_c`) | `count, heated, max_above_c, mean_above_c, max_below_c, mean_below_c, minutes_above` | `record.probes.pulses`, `grid.*` |
 | `calibration_outcome` | `requested_h, start_delay_h, duration_h, outcome, pulses, applied_a, applied_b, applied_emitter_lag` | `record.probes.calibration` |
+| `valve_moves` (`window` settled (default) \| span, `from_h`, `to_h` (span only); settled: the parameters of `settled_regulation`, `integral_terms` default false) | `n_windows, changes_per_h, travel_per_h, reversals_per_h, plug_moves_per_h, mean_opening, mean_heat` (changes of the physical opening per hour, sum of their sizes in % per hour, changes of direction per hour, plug moves per hour (None without `backlash_percent`), time-weighted physical opening %, time-weighted heat share %; median over the windows) | `valve.*` (+ the `settled_regulation` channels in settled mode) |
 | `kept_values_accuracy` | `kept, kept_h, a_rel, b_rel, lag_rel, a_abs_rel, b_abs_rel, lag_abs_rel` (values kept by SmartPI's start readings against the truth in force) | `record.algorithm.start`, `record.algorithm.values_kept_h`, `record.truth_timeline` |
 
 Regulation and comfort metrics are signed by the demand (COOL runs mirrored). Parameters of each function and their

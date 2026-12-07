@@ -11,6 +11,12 @@ switch_cycle_30min:
   note: long cycle of a slow emitter (underfloor heating class)
 # valve: one valve driven by the VT cycle scheduler; its opening is the whole percent the VT thermostat over a valve
 # retains (VT regulation dpercent valve_min_change_percent and period valve_min_period_min, default 0 and 0).
+# Optional fields shape what the valve does with that opening, in this order:
+#   min_opening_degree, max_opening_degree, opening_threshold, max_closing_degree: VT's opening-degree remap (whole
+#     percents; a setting left out has VT's default 0, 100, 0, 100); the result is the physical opening sent to the valve;
+#   backlash_percent: mechanical play (total width, % of the stroke) between the physical opening and the plug;
+#   emission_curve: points [opening %, heat share %] (first opening 0, last 100, piecewise linear): the share of the
+#     heater power that reaches the emitter at that plug position. Left out: the share (%) is the opening (%).
 valve_whole_percent_cycle_10min:
   kind: valve
   cycle_min: 10.0
@@ -23,3 +29,49 @@ valve_whole_percent_cycle_30min:
   valve_min_change_percent: 0.0
   valve_min_period_min: 0
   note: linear valve with VT valve defaults, long cycle of a slow emitter (hydronic underfloor heating class)
+valve_trv_7_15_cycle_10min:
+  kind: valve
+  cycle_min: 10.0
+  valve_min_change_percent: 0.0
+  valve_min_period_min: 0
+  emission_curve: [[0, 0], [7, 0], [15, 90], [100, 100]]
+  note: >
+    thermostatic radiator valve class: no heat up to 7 % opening, 90 % of the heat at 15 %, full heat at 100 %
+    (two slopes); VT valve defaults
+valve_trv_10_22_cycle_10min:
+  kind: valve
+  cycle_min: 10.0
+  valve_min_change_percent: 0.0
+  valve_min_period_min: 0
+  emission_curve: [[0, 0], [10, 0], [22, 90], [100, 100]]
+  note: >
+    thermostatic radiator valve class with a wider dead zone: no heat up to 10 % opening, 90 % of the heat at 22 %,
+    full heat at 100 %; VT valve defaults
+valve_trv_7_15_backlash_1_cycle_10min:
+  kind: valve
+  cycle_min: 10.0
+  valve_min_change_percent: 0.0
+  valve_min_period_min: 0
+  emission_curve: [[0, 0], [7, 0], [15, 90], [100, 100]]
+  backlash_percent: 1.0
+  note: the 7 % / 15 % thermostatic radiator valve with a mechanical play of 1 % of the stroke; VT valve defaults
+valve_linear_6_60_vt_remap_cycle_10min:
+  kind: valve
+  cycle_min: 10.0
+  valve_min_change_percent: 0.0
+  valve_min_period_min: 0
+  min_opening_degree: 6
+  max_opening_degree: 60
+  emission_curve: [[0, 0], [6, 0], [60, 100], [100, 100]]
+  note: >
+    valve with no heat up to 6 % opening, then linear heat up to full heat at 60 % opening; VT's opening-degree
+    remap set to 6 % (minimal) and 60 % (maximal) so that a demand of 1..100 % spans that range
+valve_linear_6_60_cycle_10min:
+  kind: valve
+  cycle_min: 10.0
+  valve_min_change_percent: 0.0
+  valve_min_period_min: 0
+  emission_curve: [[0, 0], [6, 0], [60, 100], [100, 100]]
+  note: >
+    the same valve as valve_linear_6_60_vt_remap_cycle_10min with VT's default opening settings (no remap): the
+    opening range is left to the algorithm

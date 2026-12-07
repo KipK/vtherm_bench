@@ -21,7 +21,7 @@ from .ha_standins import RUNTIME_TIMER, SOFTWARE_TIMER
 from .programs import no_gains, outdoor_function
 from .recorder import Recorder
 from .sensor import IndoorSensor, OutdoorReading
-from .spec import RunSpec
+from .spec import RunSpec, ShapedValveSpec
 from .thermal_plant import ThermalPlant
 from .timed_events import PLANT_CHANGE, QUEUE_MARK, SERVICE, SETPOINT, schedule_program_events
 from .vt_replica.cycle_scheduler import CycleScheduler, ValveCycleScheduler
@@ -103,8 +103,10 @@ class Simulation:
         thermostat.handler = handler
         if spec.actuator.kind == "valve":
             self.plant.valve_frac = 0.0
+            shape = spec.actuator if isinstance(spec.actuator, ShapedValveSpec) else None
             valve = self.valve = ValveCommand(self, spec.actuator.valve_min_change_percent,
-                                              spec.actuator.valve_min_period_min)
+                                              spec.actuator.valve_min_period_min, shape)
+            self.recorder.valve_moves = valve.moves
             valve.calculate = thermostat.valve_calculate
             valve.on_percent = lambda: handler.runtime.on_percent
             valve.hvac_mode = lambda: thermostat.hvac_mode

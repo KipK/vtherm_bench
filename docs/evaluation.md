@@ -17,7 +17,7 @@ metrics:
 Each function returns named values for one run; a value is referred to as `<instance>.<name>`
 (`b_accuracy.abs_rel_mean`). The worker computes them at the end of each run (`metrics.json`, tagged with the
 evaluation id); `eval` computes them again from the traces when the evaluation inputs changed (`--recompute`: always).
-Each function declares the channels it reads (`src/vtbench/metrics/run_data.py`: `grid.*`, `calc.*`, `state.*`,
+Each function declares the channels it reads (`src/vtbench/metrics/run_data.py`: `grid.*`, `valve.*`, `calc.*`, `state.*`,
 `record.*`, `reference.*`); a channel that was not recorded is an error, never a NaN. `reference.<name>`: a value of
 the bench's `references.json` for the run's cell (written by `vtbench reference`; hashed in the evaluation part of the
 freeze, so new reference values keep the runs and change the evaluation id).
@@ -35,6 +35,7 @@ Library (`src/vtbench/metrics/library.py`):
 | `b_episode_counters` | passive (b) episodes of an estimator that logs them: windows seen and dropped, shares |
 | `pulse_comfort` | measurement pulses (all, of the learning stage or of a calibration): count, heated, depth above and below the setpoint, minutes above setpoint + 0.3 C (probe `pulses`) |
 | `calibration_outcome` | calibration request: delay to its start, duration, outcome, pulses, what was applied (probe `calibration`) |
+| `valve_moves` | moves of a valve actuator per hour over the settled windows (`window: settled`, the windows of `settled_regulation`) or over one span (`window: span`, `from_h`, `to_h`): changes of the physical opening (after VT's opening remap), sum of their sizes, changes of direction, plug moves after the mechanical play (None without play), time-weighted physical opening and heat share; median over the windows. Reads the `valve.*` channels (`t`, `command`, `plug`, `heat`: one row per change of the valve), recorded by every valve run |
 | `kept_values_accuracy` | values kept by the start readings (a, b, emitter lag) against the truth in force when kept |
 
 Temperatures of the regulation and comfort metrics are signed by the demand (a COOL run is mirrored).

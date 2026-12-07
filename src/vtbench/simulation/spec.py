@@ -74,6 +74,32 @@ class ActuatorSpec:
 
 
 @dataclass(frozen=True)
+class ShapedValveSpec(ActuatorSpec):
+    """A valve whose opening goes through a remap, a mechanical play and an emission curve before it heats the room.
+
+    A separate class so that a plain valve keeps its resolved specification (and its run key) unchanged: these fields
+    are part of the specification only for a valve that sets at least one of them. The chain, in order, starting
+    from the whole-percent opening VT retains:
+
+    1. VT's opening-degree remap (``min_opening_degree``, ``max_opening_degree``, ``opening_threshold``,
+       ``max_closing_degree``; None = VT's default of that setting: 0, 100, 0, 100) gives the physical opening sent
+       to the valve, a whole percent;
+    2. the play (``backlash_percent``, None or 0: none) gives the plug position from the successive physical
+       openings;
+    3. the emission curve (``emission_curve``: points (opening %, heat share %), piecewise linear between them, first
+       point at 0 %, last at 100 %; None: the heat share in % is the plug position in %) gives the share of the
+       heater power that reaches the emitter.
+    """
+
+    emission_curve: tuple[tuple[float, float], ...] | None = None
+    min_opening_degree: int | None = None
+    max_opening_degree: int | None = None
+    opening_threshold: int | None = None
+    max_closing_degree: int | None = None
+    backlash_percent: float | None = None
+
+
+@dataclass(frozen=True)
 class SetpointProgram:
     """Initial setpoint and its changes, as (time s, setpoint C) sorted by time."""
 

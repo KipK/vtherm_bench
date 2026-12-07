@@ -48,10 +48,16 @@ cycle) -> `async_control_heating(timestamp)`; setpoint change -> `update_states`
   entity's `_attr_extra_state_attributes` holds a `specific_states` mapping the plugin writes into; nothing reads it).
   VT's own configuration entry: SmartPI proportional function, the actuator's cycle, minimal delays 0.
   Over a valve (`valve` actuator): `valve_open_percent`, `_auto_regulation_dpercent`, `_auto_regulation_period_min`
-  and one underlying valve with the default opening settings (what SmartPI's valve settings check reads); the
-  recalculation is `ThermostatOverValve.recalculate` (five positional arguments, period gate, the command retained as
-  a whole percent); `valve_diagnostics` is not simulated (an error if read). SmartPI's valve linearization stays at
-  its configured default (off).
+  and one underlying valve whose opening settings (`_min_opening_degree`, `_max_opening_degree`,
+  `_max_closing_degree`, `_opening_threshold`, `_has_valve_control`) are VT's defaults or the ones of the actuator (the
+  private attributes SmartPI's valve settings check reads: a remap sets its `opening_remap` repair when linearization
+  is on, through the repair-issue stand-ins); the recalculation is `ThermostatOverValve.recalculate` (five positional
+  arguments, period gate, the command retained as a whole percent); `valve_diagnostics` is not simulated (an error if
+  read). SmartPI's valve linearization stays at its configured default (off) unless the bench `config` sets
+  `smart_pi_enable_valve_linearization: true`; the curve is then SmartPI's two-slope curve with
+  `smart_pi_min_valve`, `smart_pi_knee_valve`, `smart_pi_max_valve` (defaults 7, 15, 100; its knee is at 90 % of the
+  demand), all keys of the plugin's `DEFAULT_OPTIONS`, so they go through `config` like any other option. The
+  linearization applies only to a valve actuator.
 - Cycle scheduler: the replica of VT `cycle_scheduler.py` (switch and valve paths, receipts), exposed through the
   scheduler contract (`is_valve_mode` true for a valve).
 - Home Assistant: `hass.config` (home position, time zone, language `en`), the plugin's config entry for the

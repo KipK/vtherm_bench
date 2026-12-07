@@ -251,6 +251,83 @@ def settled_regulation(run: RunData, **params: Any) -> dict:
     return out
 
 
+# -- valve moves -----------------------------------------------------------------------------------------------------
+VALVE_MOVES_VALUES = ("changes_per_h", "travel_per_h", "reversals_per_h", "plug_moves_per_h", "mean_opening",
+                      "mean_heat")
+VALVE_WINDOWS = ("settled", "span")
+
+
+def _valve_moves_requires(p: dict) -> list[str]:
+    window = p.get("window", "settled")
+    if window not in VALVE_WINDOWS:
+        raise ValueError(f"valve_moves: window must be one of {list(VALVE_WINDOWS)}, got '{window}'")
+    req = ["valve.t", "valve.command", "valve.plug", "valve.heat"]
+    if window == "settled":
+        req += _settled_requires({**p, "integral_terms": p.get("integral_terms", False)})
+    return req
+
+
+def _valve_window(t: np.ndarray, command: np.ndarray, plug: np.ndarray, heat: np.ndarray, ta: float, tb: float) -> dict:
+    """Valve moves in [ta, tb) (seconds). The valve holds the state of its last move before ``ta`` at the start."""
+    hours = (tb - ta) / HOUR_S
+    first = max(int(np.searchsorted(t, ta, side="right")) - 1, 0)      # last move at or before ta (the first: t = 0)
+    later = np.flatnonzero((t > ta) & (t < tb))
+    idx = np.concatenate(([first], later)).astype(int)
+    starts = np.maximum(t[idx], ta)
+    ends = np.append(starts[1:], tb)
+    weights = ends - starts
+    command_levels, plug_levels = command[idx], plug[idx]
+    delta = np.diff(command_levels)
+    moved = delta[delta != 0.0]
+    signs = np.sign(moved)
+    plug_moved = np.diff(plug_levels) != 0.0
+    return {
+        "changes_per_h": float(len(moved) / hours),
+        "travel_per_h": float(np.sum(np.abs(moved)) / hours),
+        "reversals_per_h": float(np.sum(signs[1:] != signs[:-1]) / hours) if len(signs) > 1 else 0.0,
+        "plug_moves_per_h": float(np.sum(plug_moved) / hours),
+        "mean_opening": float(np.sum(command_levels * weights) / (tb - ta)),
+        "mean_heat": float(np.sum(heat[idx] * weights) / (tb - ta)),
+    }
+
+
+@metric("valve_moves", requires=_valve_moves_requires)
+def valve_moves(run: RunData, *, window: str = "settled", from_h: float | None = None, to_h: float | None = None,
+                **settled_params: Any) -> dict:
+    """Moves of the valve of a valve actuator, per hour, over the settled windows (``window: settled``, default: the
+    windows of ``settled_regulation``, same parameters, ``from_h`` default 72) or over one span (``window: span``:
+    ``from_h`` default 0 to ``to_h``, null = end of the run). The physical opening is the opening sent to the valve, after VT's opening-degree remap.
+    Per window: ``changes_per_h`` (changes of the physical opening), ``travel_per_h`` (sum of their absolute
+    size, percentage points of the stroke), ``reversals_per_h`` (changes of direction between two successive
+    changes), ``plug_moves_per_h`` (changes of the plug position after the mechanical play; None for a valve without
+    play), ``mean_opening`` (time-weighted physical opening, %) and ``mean_heat`` (time-weighted share of the heater
+    power reaching the emitter, %). Needs the ``valve.*`` channels, which every valve run records. Run value = median over the windows (the span: its own values); ``n_windows``.
+    ``integral_terms`` defaults to false here (the windows do not depend on it)."""
+    t, command = run.channel("valve.t"), run.channel("valve.command")
+    plug, heat = run.channel("valve.plug"), run.channel("valve.heat")
+    if window == "span":
+        spans = [(float(from_h or 0.0) * HOUR_S, _end_h(run, to_h) * HOUR_S)]
+    elif window == "settled":
+        if to_h is not None:
+            raise ValueError("valve_moves: to_h belongs to window 'span' (the settled windows end at their own times)")
+        settled_params.setdefault("integral_terms", False)
+        if from_h is not None:
+            settled_params["from_h"] = from_h
+        found = settled_windows(run, **settled_params)
+        spans = [(w["t_h"] * HOUR_S, (w["t_h"] + w["dur_h"]) * HOUR_S) for w in found]
+    else:
+        raise ValueError(f"valve_moves: window must be one of {list(VALVE_WINDOWS)}, got '{window}'")
+    windows = [_valve_window(t, command, plug, heat, ta, tb) for ta, tb in spans if tb > ta]
+    spec_play = run.record.get("spec", {}).get("actuator", {}).get("backlash_percent")
+    out: dict[str, Any] = {"n_windows": len(windows)}
+    for key in VALVE_MOVES_VALUES:
+        xs = [w[key] for w in windows]
+        out[key] = float(np.median(xs)) if xs else None
+    if not spec_play:
+        out["plug_moves_per_h"] = None
+    return out
+
+
 # -- coefficient tracking ----------------------------------------------------------------------------------------------
 # Default reference of a tracked coefficient, and the other references reported beside it (name -> channel).
 TRACKING_REFERENCES = {
