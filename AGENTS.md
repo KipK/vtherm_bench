@@ -284,9 +284,9 @@ what the grammar cannot express): `pulses_direct_start`, `calibration_by_pulses`
   value, 30 min heartbeat).
 - actuators: `switch_cycle_10min`, `switch_cycle_4min`, `switch_cycle_30min` (one on/off switch driven by the VT
   cycle scheduler; 30 min: long cycle of a slow emitter);
-  `valve_whole_percent_cycle_10min` (kind `valve`: one linear valve, its opening is the share of the heater power;
-  VT thermostat over a valve with its valve defaults: the command rounded to a whole percent, every change applied;
-  optional `valve_min_change_percent` and `valve_min_period_min` = VT's regulation dpercent and period).
+  `valve_whole_percent_cycle_10min`, `valve_whole_percent_cycle_30min` (kind `valve`: one linear valve, its opening is
+  the share of the heater power; VT thermostat over a valve with its valve defaults: the command rounded to a whole
+  percent, every change applied; optional `valve_min_change_percent` and `valve_min_period_min` = VT's regulation dpercent and period).
 
 Engine support today: plant kinds `one_node`/`two_node`, actuator kinds `switch` and `valve` (the valve with the
 default opening settings, no sleep mode; SmartPI and VT TPI both drive it), constant or stepped outdoor, daily

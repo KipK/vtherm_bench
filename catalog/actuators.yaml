@@ -17,3 +17,9 @@ valve_whole_percent_cycle_10min:
   valve_min_change_percent: 0.0
   valve_min_period_min: 0
   note: linear valve (opening = share of the heater power), VT valve defaults (every whole-percent change applied)
+valve_whole_percent_cycle_30min:
+  kind: valve
+  cycle_min: 30.0
+  valve_min_change_percent: 0.0
+  valve_min_period_min: 0
+  note: linear valve with VT valve defaults, long cycle of a slow emitter (hydronic underfloor heating class)
