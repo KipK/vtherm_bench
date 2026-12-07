@@ -81,7 +81,7 @@ def model_accuracy(run: RunData, *, parameter: str = "b", from_h: float = 0.0, t
     rel = held / _truth_on_grid(run, parameter, grid) - 1.0
     published = ~np.isnan(rel)
     share = float(np.mean(published)) if len(rel) else 0.0
-    if not published.all():
+    if len(rel) == 0 or not published.all():
         if not published.any():
             return {"abs_rel_mean": None, "rel_mean": None, "rel_std": None, "final_rel": None,
                     "final_abs_rel": None, "changes": 0, "published_share": share}

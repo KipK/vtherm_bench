@@ -56,6 +56,9 @@ def test_model_accuracy_and_drift_time():
     drift = call("drift_time", run, parameter="b", change_h=5.0, near=0.15)
     assert drift["first_h"] == pytest.approx(5.0) and drift["stay_h"] == pytest.approx(5.0)
     assert drift["censored_h"] == pytest.approx(25.0)
+    # A window that starts after the end of the run has no values (a short run of a bench with a later window)
+    empty = call("model_accuracy", run, parameter="b", from_h=72, to_h=None)
+    assert empty["abs_rel_mean"] is None and empty["final_rel"] is None and empty["published_share"] == 0.0
 
 
 def test_learning_timings_censored_when_never():
