@@ -35,6 +35,14 @@ cells:
     outdoor: {constant_c: 5.0}
     setpoint: {daily: [{at: "06:00", c: 20.0}, {at: "08:00", c: 19.0}]}
     events: [{at_h: 0, service: start_auto_tpi_learning}]
+  slow_room_valve:
+    plant: two_node_slow_heavy_walls
+    emitter: delay_70s_lag_520s
+    sensor: precise_0p01_noise_0p02_heartbeat_10min
+    actuator: valve_whole_percent_cycle_10min
+    outdoor: {constant_c: 5.0}
+    setpoint: {daily: [{at: "06:00", c: 20.0}, {at: "08:00", c: 19.0}]}
+    events: [{at_h: 0, service: start_auto_tpi_learning}]
 """
 
 SCRIPT = """\
@@ -168,6 +176,48 @@ def test_kint_window_observer_measures_windows_with_kint_held(arm, tmp_path):
         assert abs(w["kint_after"] / w["kint_before"] - w["step_expected"]) < 1e-9
         assert abs(w["ratio"] - w["target_rate"] / w["rate"]) < 1e-12
     assert learned[0]["kint_before"] == 0.6
+
+
+VALVE_SCRIPT = """\
+import json, sys
+sys.path[:0] = [sys.argv[1], sys.argv[2]]
+from pathlib import Path
+from vtbench.algorithms import get_adapter
+from vtbench.description import load_description
+from vtbench.description.cells import run_spec
+from vtbench.simulation.run import Simulation
+spec = run_spec(load_description(Path(sys.argv[3])), "arm", "slow_room_valve", 2701, 3.0)
+sim = Simulation(spec, get_adapter("vt_tpi"))
+record = sim.run()
+print(json.dumps({
+    "valve_mode": sim.scheduler.is_valve_mode,
+    "start_callbacks": len(sim.scheduler.start_callbacks), "end_callbacks": len(sim.scheduler.end_callbacks),
+    "valve_percent": sim.valve.underlying.percent_open, "valve_frac": sim.plant.valve_frac,
+    "on_percents": sorted({round(r[5], 6) for r in sim.recorder.calc_rows}),
+    "algorithm": record["algorithm"], "probes": record["probes"],
+}, default=str))
+"""
+
+
+@pytest.mark.skipif(not _snapshots() or _api_root() is None, reason="no VT or vtherm_api snapshot in the cache")
+@pytest.mark.parametrize("arm", _snapshots()[-1:], ids=lambda p: p.name)
+def test_tpi_handler_and_auto_tpi_drive_a_valve_thermostat(arm, tmp_path):
+    (tmp_path / "bench.yaml").write_text(BENCH)
+    env = {**os.environ, "OMP_NUM_THREADS": "1"}
+    out = subprocess.run([sys.executable, "-c", VALVE_SCRIPT, str(arm), str(_api_root()), str(tmp_path)],
+                         capture_output=True, text=True, env=env, timeout=300)
+    assert out.returncode == 0, out.stderr[-3000:]
+    result = json.loads(out.stdout.strip().splitlines()[-1])
+    algo, probes = result["algorithm"], result["probes"]
+    # VT's valve path: the learning keeps its cycle callbacks on the master cycle of the valve scheduler
+    assert result["valve_mode"] is True
+    assert result["start_callbacks"] == 1 and result["end_callbacks"] == 2
+    assert algo["runtime"]["task_errors"] == [] and algo["final"]["learning_active"]
+    assert len(probes["cycle_ends"]) >= 15
+    # the TPI command reaches the valve as a whole percent, the plant as the matching share of the heater power
+    percent = result["valve_percent"]
+    assert isinstance(percent, int) and result["valve_frac"] == percent / 100.0
+    assert len(result["on_percents"]) > 10
 
 
 def test_kint_step_of_each_rule():

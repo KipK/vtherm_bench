@@ -16,7 +16,8 @@ VT's `calculate_cycle_times`, `async_update_entry_without_reload` and `Versatile
 `hass` the first time the learning writes the configuration). The `vtherm_api` package of the dependency snapshot.
 
 VT builds this handler itself (`ThermostatProp._init_algorithm_handler`: `TPIHandler(thermostat)`); the adapter does
-the same, then drives it like a plugin handler (`product_handler.py`), in VT's order for a switch thermostat:
+the same, then drives it like a plugin handler (`product_handler.py`), in VT's order for a thermostat over a switch
+or over a valve:
 `init_algorithm()` (in `post_init`), `on_scheduler_ready(scheduler)` (`_bind_scheduler`), `async_added_to_hass()`,
 VT's startup (indoor and outdoor values, `update_states`: positional recalculation, forced control,
 `on_state_changed`; a recalculation), `async_startup()`. In the run: indoor report or outdoor change -> positional
@@ -36,7 +37,11 @@ which the learning sees as a short cycle).
 - The cycle scheduler: the replica of VT's switch scheduler (`vt_replica/cycle_scheduler.py`), with VT's order at a
   cycle start: end callbacks of the closed cycle, start callbacks (on and off seconds, realised on share, mode), the
   receipt, the switch. Minimal activation and deactivation delays are not reproduced: the adapter sets them to 0
-  and refuses them as options.
+  and refuses them as options. With a valve actuator: VT's valve thermostat and valve scheduler path
+  (`vt_replica/valve.py`, `ValveCycleScheduler`): the TPI command is retained as a whole percent by the valve
+  command filter and applied at once, also inside the running master cycle, whose window the learning callbacks keep;
+  the realised power of a cycle is the time-weighted opening. VT's TPI handler and auto-TPI learning have no valve
+  specific code: they run unchanged on this path.
 - Home Assistant (`simulation/ha_standins.py`): as for SmartPI (clock, tasks, timers, Store, issues, bus) plus
   `config.units` in Celsius, `config.path()` (a folder that does not exist: the manager looks there for a file of an
   old version), `services.async_call` (recorded, nothing runs: the end-of-session notification),

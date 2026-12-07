@@ -289,7 +289,7 @@ what the grammar cannot express): `pulses_direct_start`, `calibration_by_pulses`
   optional `valve_min_change_percent` and `valve_min_period_min` = VT's regulation dpercent and period).
 
 Engine support today: plant kinds `one_node`/`two_node`, actuator kinds `switch` and `valve` (the valve with the
-default opening settings, no sleep mode; the `vt_tpi` adapter refuses a valve), constant or stepped outdoor, daily
+default opening settings, no sleep mode; SmartPI and VT TPI both drive it), constant or stepped outdoor, daily
 setpoint, timed plant changes. A valve run follows VT's `ThermostatOverValve` (`vt_replica/valve.py`: period gate
 and 20 s deferred recalculation, whole-percent command filter) and the valve path of the cycle scheduler (command
 applied at once inside the running cycle, realised power weighted over the cycle). A
