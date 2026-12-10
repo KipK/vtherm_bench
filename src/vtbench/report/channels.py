@@ -39,7 +39,35 @@ HEATER = {
          "dash": True},
     ],
 }
-COMMON_CHARTS = [TEMPERATURE, HEATER]
+# Hot-water cells only (a run without the water channels shows no such chart).
+WATER_TEMPERATURE = {
+    "key": "water_temperature",
+    "title": "Boiler water: temperature and published sensor",
+    "unit": "°C",
+    "series": [
+        {"source": "water.temp", "label": "boiler water", "reduce": "minmax", "digits": 4, "per_arm": True},
+        {"source": "water.sensor", "label": "sensor", "reduce": "minmax", "digits": 4, "per_arm": True,
+         "dash": True},
+    ],
+}
+WATER_FLOW = {
+    "key": "water_flow",
+    "title": "Burner and flow (share of the time)",
+    "unit": "% of time",
+    "series": [
+        {"source": "water.burner", "label": "burner on", "reduce": "mean", "scale": 100.0, "digits": 3,
+         "per_arm": True},
+        {"source": "water.flow", "label": "flow", "reduce": "mean", "scale": 100.0, "digits": 3, "per_arm": True,
+         "dash": True},
+    ],
+}
+WATER_HEAT = {
+    "key": "water_heat",
+    "title": "Heat input to the emitter (heater power x command x flow x output factor)",
+    "unit": "W",
+    "series": [{"source": "water.heat_w", "label": "heat input", "reduce": "mean", "digits": 4, "per_arm": True}],
+}
+COMMON_CHARTS = [TEMPERATURE, HEATER, WATER_TEMPERATURE, WATER_FLOW, WATER_HEAT]
 
 ALGORITHM_CHARTS: dict[str, list[dict]] = {
     "smartpi": [
@@ -88,6 +116,9 @@ VALUE_UNITS: dict[str, dict[str, str]] = {
     "kept_values_accuracy": {"kept": "flag", "a_rel": "ratio", "b_rel": "ratio", "lag_rel": "ratio",
                              "a_abs_rel": "ratio", "b_abs_rel": "ratio", "lag_abs_rel": "ratio"},
     "learning_timings": {"stage_ended": "flag"},
+    "boiler_calls": {"starts": "count", "short_starts": "count", "starts_per_day": "per day", "on_share": "share"},
+    "opening_without_flow": {"command_no_flow": "command", "command_flow": "command", "no_flow_share": "share"},
+    "heat_delivered": {"energy_kwh": "kWh", "mean_w": "W"},
 }
 SUFFIX_UNITS = (("_h", "h"), ("_min", "min"), ("_s", "s"), ("_c", "°C"), ("_share", "share"), ("_count", "count"))
 

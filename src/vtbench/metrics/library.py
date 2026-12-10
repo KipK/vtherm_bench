@@ -328,6 +328,63 @@ def valve_moves(run: RunData, *, window: str = "settled", from_h: float | None =
     return out
 
 
+# -- hot water: boiler pauses ----------------------------------------------------------------------------------------
+WATER_CHANNEL_NAMES = ("t", "burner", "flow", "command", "heat_w")
+
+
+def _water_requires(p: dict) -> list[str]:
+    return [f"water.{n}" for n in WATER_CHANNEL_NAMES]
+
+
+def _segment_weights(t: np.ndarray, ta: float, tb: float) -> np.ndarray:
+    """Seconds of each plant segment (row ``i`` spans ``t[i-1]``..``t[i]``, the first from 0) inside ``[ta, tb)``."""
+    starts = np.concatenate(([0.0], t[:-1]))
+    return np.clip(np.minimum(t, tb) - np.maximum(starts, ta), 0.0, None)
+
+
+@metric("boiler_calls", requires=["record.water.burner_runs", "record.spec.duration_s"])
+def boiler_calls(run: RunData, *, from_h: float = 0.0, to_h: float | None = None, short_s: float = 300.0) -> dict:
+    """Burner starts of a hot-water cell (``water`` section) with a start time in ``[from_h, to_h)``: ``starts``,
+    ``short_starts`` (runs that ended after less than ``short_s`` seconds; a run still on at the end of the simulation
+    is never short), ``starts_per_day`` and ``on_share`` (share of the window the burner runs)."""
+    runs = run.channel("record.water.burner_runs")
+    end_s = float(run.channel("record.spec.duration_s"))
+    ta, tb = float(from_h) * HOUR_S, _end_h(run, to_h) * HOUR_S
+    started = [r for r in runs if ta <= float(r[0]) < tb]
+    short = [r for r in started if r[1] is not None and float(r[1]) - float(r[0]) < float(short_s)]
+    on_s = sum(max(0.0, min(float(r[1] if r[1] is not None else end_s), tb) - max(float(r[0]), ta)) for r in runs)
+    return {"starts": len(started), "short_starts": len(short),
+            "starts_per_day": float(len(started) / ((tb - ta) / 86400.0)) if tb > ta else None,
+            "on_share": float(on_s / (tb - ta)) if tb > ta else None}
+
+
+@metric("opening_without_flow", requires=_water_requires)
+def opening_without_flow(run: RunData, *, from_h: float = 0.0, to_h: float | None = None) -> dict:
+    """Mean actuator command (the thermostat's, 0..1) of a hot-water cell, time-weighted over ``[from_h, to_h)``:
+    while there is no flow in the emitter (``command_no_flow``: heat that is asked for and cannot arrive) and while
+    there is flow (``command_flow``); None when the window has no such time. ``no_flow_share``: share of the window
+    without flow."""
+    t, flow, command = run.channel("water.t"), run.channel("water.flow"), run.channel("water.command")
+    ta, tb = float(from_h) * HOUR_S, _end_h(run, to_h) * HOUR_S
+    w = _segment_weights(t, ta, tb)
+    out: dict[str, Any] = {}
+    for name, mask in (("command_no_flow", flow < 0.5), ("command_flow", flow >= 0.5)):
+        total = float(np.sum(w[mask]))
+        out[name] = float(np.sum(command[mask] * w[mask]) / total) if total > 0.0 else None
+    out["no_flow_share"] = float(np.sum(w[flow < 0.5]) / (tb - ta)) if tb > ta else None
+    return out
+
+
+@metric("heat_delivered", requires=["water.t", "water.heat_w"])
+def heat_delivered(run: RunData, *, from_h: float = 0.0, to_h: float | None = None) -> dict:
+    """Heat input to the emitter of a hot-water cell over ``[from_h, to_h)`` (heater power x command x flow x g,
+    before the emitter's lags): ``energy_kwh`` and ``mean_w``."""
+    t, heat = run.channel("water.t"), run.channel("water.heat_w")
+    ta, tb = float(from_h) * HOUR_S, _end_h(run, to_h) * HOUR_S
+    energy_ws = float(np.sum(heat * _segment_weights(t, ta, tb)))
+    return {"energy_kwh": energy_ws / 3.6e6, "mean_w": energy_ws / (tb - ta) if tb > ta else None}
+
+
 # -- coefficient tracking ----------------------------------------------------------------------------------------------
 # Default reference of a tracked coefficient, and the other references reported beside it (name -> channel).
 TRACKING_REFERENCES = {

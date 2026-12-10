@@ -134,6 +134,11 @@ def series_values(source: str, arrays: dict, record: dict, edges: np.ndarray, re
         if key not in arrays:
             return None
         t, v = arrays["grid_t"], arrays[key]
+    elif kind == "water":
+        key = f"water_{name}"
+        if key not in arrays or "water_t" not in arrays:
+            return None
+        t, v = arrays["water_t"], arrays[key]
     elif kind == "calc":
         fields = [str(x) for x in arrays["calc_fields"].tolist()] if "calc_fields" in arrays else []
         if name not in fields or "t" not in fields:

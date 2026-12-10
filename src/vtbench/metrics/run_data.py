@@ -7,6 +7,11 @@ Channel names:
 - ``valve.<name>``: the moves of a valve actuator, one value per change of the valve (``t`` s, ``command`` physical
   opening sent to the valve %, ``plug`` plug position %, ``heat`` share of the heater power reaching the emitter %);
   the first row is the closed valve at t = 0;
+- ``water.<name>``: a cell with a ``water`` section, one row per plant segment (the values in force during the
+  segment that ends at ``water.t`` s, which starts at the previous row, the first at 0): ``burner`` (0/1), ``flow``
+  (0/1), ``command`` (the thermostat's actuator command, 0..1), ``temp`` (boiler water C at the end of the segment),
+  ``sensor`` (published water sensor value C), ``g`` (true output factor of the emitter), ``heat_w`` (mean heat input
+  to the emitter over the segment, W);
 - ``calc.<name>``: one value per algorithm calculation, named by the algorithm adapter (``t``, ``on_percent``, ...);
 - ``state.<name>``: a boolean per calculation, true when a categorical calculation channel holds the value that the
   algorithm adapter names ``<name>`` (``calc_states`` of the adapter, for example ``guard_cut``);
@@ -33,6 +38,8 @@ HOUR_S = 3600.0
 GRID_CHANNELS = {"t": "grid_t", "air": "grid_air", "setpoint": "grid_setpoint", "energy_j": "grid_energy_j"}
 TRACE_CHANNELS = {"t": "trace_t", "air": "trace_air", "switch": "trace_switch"}
 VALVE_CHANNELS = {"t": "valve_t", "command": "valve_command", "plug": "valve_plug", "heat": "valve_heat"}
+WATER_CHANNELS = {name: f"water_{name}"
+                  for name in ("t", "burner", "flow", "command", "temp", "sensor", "g", "heat_w")}
 _MISSING = object()
 
 
@@ -140,6 +147,9 @@ class RunData:
             return self.arrays[key] if key in self.arrays else _MISSING
         if kind == "valve":
             key = VALVE_CHANNELS.get(rest)
+            return np.asarray(self.arrays[key], float) if key in self.arrays else _MISSING
+        if kind == "water":
+            key = WATER_CHANNELS.get(rest)
             return np.asarray(self.arrays[key], float) if key in self.arrays else _MISSING
         if kind == "calc":
             i = self._calc_index.get(rest)
