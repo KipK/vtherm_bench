@@ -327,14 +327,16 @@ class SmartPIProbes:
             rec.code("deadband_p_mode", str(p("feedforward.deadband_p_mode"))), float(p("learning.emea_samples_b")),
             float(internal(algo, "b_windows_seen", arm, -1)), float(internal(algo, "b_windows_dropped", arm, -1)),
             float(len(internal(algo, "b_held", arm, []))), float(p("learning.accepted_updates_b")),
-            *self._start_values(d), *self._water_values(d),
+            *self._start_values(d), *self._water_values(algo),
         ])
 
     @staticmethod
-    def _water_values(d: dict) -> list[float]:
-        """The heat output factor in force and the filtered water temperature (published ``water`` block)."""
-        water = d.get("water") or {}
-        return [_f(water.get("heat_output_factor")), _f(water.get("water_temperature"))]
+    def _water_values(algo) -> list[float]:
+        """The heat output factor in force and the filtered water temperature, as published in ``live.water`` by the
+        arm's own builder (NaN when the arm's SmartPI has no hot-water option)."""
+        water = getattr(algo, "water", None)
+        block = water.public() if water is not None and hasattr(water, "public") else {}
+        return [_f(block.get("heat_output_factor")), _f(block.get("water_temperature"))]
 
     def _start_values(self, d: dict) -> list[float]:
         """The learning start, pulse, calibration and response model values of a calculation row (published), and
