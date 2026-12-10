@@ -164,7 +164,7 @@ work. Top level:
 | `clock` | no | `{start_local: "HH:MM"}` wall clock at t = 0 (default `"06:00"`), quoted |
 | `handler` | no | `product` (default and only mode): the arm's own plugin handler through the `vtherm_api` contract |
 | `algorithm_options` | no | smartpi: `name` (default `vtbench`), `home_position: [lat, lon]` (a valid position on the simulated calendar; the plant has no sun); `config: {plugin option: value}` (keys of the plugin's `DEFAULT_OPTIONS`, unknown keys are errors; the learning start is NOT set here but in the cell). vt_tpi: `name`, `config: {VT configuration key: value}` (values of the `CONF_*` constants of the arm's `const.py`; `tpi_coef_int`, `tpi_coef_ext` required; cycle and minimal delays belong to the actuator), `kint_window_observer`
-(default false; true: VT's Kint windows observed with Kint held, used by `vtbench reference`). Arms and cells may add their own `options` (below) |
+(default false; true: VT's Kint windows observed with Kint held, used by `vtbench reference`). smartpi: `water` (the hot-water option, section "Hot-water cells"). Arms and cells may add their own `options` (below) |
 | `pilot` | no | `{cells: [...], seeds: [...], arms: [...] (default all), duration_h}` |
 | evaluation keys | no | `metrics`, `tables`, `rules`, `precondition`, `validity`, `reported_cells`, `evaluation` (below) |
 
@@ -183,11 +183,55 @@ last step started, the first at 0 h), `setpoint` (`{daily: [{at: "HH:MM", c: num
 repeated every day), `mode` (`HEAT` default or `COOL`), `start` (`{learning_start: bootstrap | direct}`, default
 `bootstrap`: SmartPI's learning start option, the hysteresis bootstrap or the direct start with measurement pulses),
 `options` (algorithm options of this cell, e.g. a configured starting coefficient), `events` (timed service calls
-and plant changes, below), `legacy` (`noise_stream_key`, `queue_marks_h`, `note`: the sensor noise stream and queue marks of the old
+and plant changes, below), `water` (a hot-water emitter fed by a boiler that pauses, section "Hot-water cells"),
+`legacy` (`noise_stream_key`, `queue_marks_h`, `note`: the sensor noise stream and queue marks of the old
 bench chain, to share its noise), `note`.
 
 Options of a run: `algorithm_options`, then the arm's `options` and the cell's `options` on top; `config` mappings are
 merged key by key; an option (or `config` key) set by both the arm and the cell is an error.
+
+## Hot-water cells
+
+An optional cell section `water` makes the emitter a hot-water radiator or floor fed by a boiler that can pause (HEAT
+cells only; a cell without it behaves, and is specified and keyed, exactly as before). The plant's heater power is the
+reference power `P_ref`; at delivery (after the emitter's pure delay, before its lags, which keep modelling the
+residual heat release when the flow stops) the heat input is `P_ref x the actuator command x flow x g`.
+
+```yaml
+water:
+  emitter: radiator              # radiator | floor
+  supply_c: 55.0                 # flow setpoint of the boiler while the burner runs
+  heat_lag_s: 120                # optional (120): burner on, boiler water -> supply_c, first order
+  cool_tau_s: 900                # burner off: boiler water -> idle_c, first order
+  idle_c: 20.0                   # optional (20)
+  pump_during_pause: off         # on | off: flow in a pause (YAML booleans accepted)
+  boiler: {kind: anticycle, run_min: 8, lockout_min: 10}
+  # or {kind: vt_threshold, threshold_w: 800, other_load_w: 400, activation_delay_s: 120, min_off_s: 0 (optional)}
+  sensor: {resolution_c: 0.5, min_interval_s: 30}      # optional, the defaults shown
+```
+
+- `flow` = 1 while the burner runs; in a pause 1 with `pump_during_pause: on`, else 0. `g` = the true output of the
+  emitter at the boiler water temperature `T_w` and the room air: with `s = T_w - T_air`, `R = T_ref - 4 - 20`
+  (`T_ref` 75 radiator / 45 floor), the mean excess `e` solves `e = s - 4 g`, `g = (e / R)^n` (`n` 1.3 radiator,
+  1.1 floor); `g` = 1 at the reference supply, 0 when the water is not warmer than the room, no upper clamp.
+  Not SmartPI's own law (exponent 1.2): the truth differs from what the product assumes.
+- `anticycle`: burner on `run_min`, off `lockout_min`, repeating from t = 0, whatever the room does. `vt_threshold`:
+  VT's central boiler: call = `P_ref x command + other_load_w >= threshold_w`; when it becomes true a timer of
+  `activation_delay_s` starts and the boiler turns on only if the call still holds at its end; a call that falls turns
+  it off at once (a new call starts a fresh delay); the burner runs while the boiler is on but not before `min_off_s`
+  after it last stopped. The command is the thermostat's (the opening VT retains for a valve, the algorithm's on
+  percent for a switch). The water starts at `idle_c` at t = 0.
+- Entities of the simulated Home Assistant, string states: `sensor.vtbench_water` (the boiler water temperature at
+  the boiler outlet, quantised to `resolution_c`, published on change at most every `min_interval_s`) and
+  `binary_sensor.vtbench_heating_unavailable` (`on` while the burner is off).
+- Recorded (`water.*` channels, one row per plant segment, the values in force during the segment that ends at
+  `water.t`): `burner`, `flow`, `command` (the thermostat's), `temp` (boiler water), `sensor` (published value), `g`,
+  `heat_w` (mean heat input, W); `record.water.burner_runs` = `[[start s, end s or null], ...]`. The report shows the
+  water temperature, burner and flow, and heat input charts for such runs.
+- SmartPI adapter option `water` (arm, cell or bench `algorithm_options`; only on a cell with a `water` section):
+  `{curve: bool, emitter: radiator|floor, use_sensor: bool, heating_unavailable: bool}` (`curve` required), mapped to
+  the plugin's per-thermostat keys with the simulated entity ids (`docs/smartpi_adapter.md`). `record.algorithm.water`
+  holds the published hot-water block at the end (`mode`, `emitter`, `water_temperature`, `heat_output_factor`).
 
 Timed events (cell `events`), sorted by time:
 - service call `{at_h: hours >= 0, service: name, data: {..}, arms: [..], note}`: at that time the engine calls the
@@ -324,7 +368,7 @@ name. Never edit an entry used by a frozen bench (it changes its freeze).
 ## Metrics, rules, bench-local metrics
 
 Library metrics (`params` times in hours from the run start, `to_h: null` = end of run); channels a metric reads are
-`grid.*` (1-min plant grid: `t, air, setpoint, energy_j`), `valve.*` (valve actuators only, one value per change of
+`grid.*` (1-min plant grid: `t, air, setpoint, energy_j`), `water.*` (cells with a `water` section, section "Hot-water cells"), `valve.*` (valve actuators only, one value per change of
 the valve: `t` s, `command` physical opening sent to the valve %, `plug` plug position %, `heat` share of the heater
 power reaching the emitter %; the first row is the closed valve at t = 0), `calc.*` (one value per algorithm calculation: `t, air,
 published, setpoint, kp, ki, integral, u_ff, on_percent, integral_mode, a, b, u_cmd, u_p, in_deadband, in_core_band,
@@ -348,6 +392,9 @@ stops the run with the arm and the key or attribute.
 | `pulse_comfort` (`kind` all\|learning\|calibration, `from_h`, `to_h`, `after_min`, `above_c`) | `count, heated, max_above_c, mean_above_c, max_below_c, mean_below_c, minutes_above` | `record.probes.pulses`, `grid.*` |
 | `calibration_outcome` | `requested_h, start_delay_h, duration_h, outcome, pulses, applied_a, applied_b, applied_emitter_lag` | `record.probes.calibration` |
 | `valve_moves` (`window` settled (default) \| span, `from_h`, `to_h` (span only); settled: the parameters of `settled_regulation`, `integral_terms` default false) | `n_windows, changes_per_h, travel_per_h, reversals_per_h, plug_moves_per_h, mean_opening, mean_heat` (changes of the physical opening per hour, sum of their sizes in % per hour, changes of direction per hour, plug moves per hour (None without `backlash_percent`), time-weighted physical opening %, time-weighted heat share %; median over the windows) | `valve.*` (+ the `settled_regulation` channels in settled mode) |
+| `boiler_calls` (`from_h`, `to_h`, `short_s` 300) | `starts, short_starts, starts_per_day, on_share` (burner starts with a start time in the window; runs shorter than `short_s`, a run still on at the end is never short; share of the window the burner runs) | `record.water.burner_runs` |
+| `opening_without_flow` (`from_h`, `to_h`) | `command_no_flow, command_flow, no_flow_share` (time-weighted mean thermostat command while there is no flow / while there is flow; share of the window without flow) | `water.*` |
+| `heat_delivered` (`from_h`, `to_h`) | `energy_kwh, mean_w` (heat input to the emitter: heater power x command x flow x g, before the emitter's lags) | `water.t`, `water.heat_w` |
 | `kept_values_accuracy` | `kept, kept_h, a_rel, b_rel, lag_rel, a_abs_rel, b_abs_rel, lag_abs_rel` (values kept by SmartPI's start readings against the truth in force) | `record.algorithm.start`, `record.algorithm.values_kept_h`, `record.truth_timeline` |
 
 Regulation and comfort metrics are signed by the demand (COOL runs mirrored). Parameters of each function and their

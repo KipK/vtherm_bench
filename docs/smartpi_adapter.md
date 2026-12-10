@@ -14,6 +14,17 @@ moved to the product handler.
 start comes from the cell (`start.learning_start`: `bootstrap` or `direct`, the plugin's `smart_pi_learning_start`
 option in the thermostat's plugin entry; the product applies it to a blank start, and every run starts blank).
 
+`water`: the hot-water option of the SmartPI thermostat, `{curve, emitter, use_sensor, heating_unavailable}`, allowed
+only on a cell with a `water` section (`simulation/water.py`). The adapter writes it into the thermostat's plugin
+entry options, where the handler reads the per-thermostat keys (`smart_pi_water_curve`, `smart_pi_water_emitter`,
+`smart_pi_water_use_sensor`, `smart_pi_water_sensor`, `smart_pi_heating_unavailable_entity`; none of them is in
+`DEFAULT_OPTIONS`, so they cannot go through `config`): the sensor key is set to the simulated water sensor
+(`sensor.vtbench_water`) when `use_sensor` is true, the heating-unavailable key to
+`binary_sensor.vtbench_heating_unavailable` when `heating_unavailable` is true. SmartPI reads both entities from
+`hass.states` at each calculation; the simulation sets them as string states (water temperature, `on` while the burner
+is off). The published `water` block at the end of the run is in `record.algorithm.water`. An arm whose SmartPI has no
+hot-water option stops the run (`the arm's SmartPI has no hot-water option`).
+
 Timed services (cell `events`): `request_calibration`, the user's calibration request. Home Assistant's
 `vtherm_smartpi.force_smartpi_calibration` service resolves the thermostat entity, which has no method of that name,
 and awaits its algorithm handler's `service_force_smartpi_calibration()`; the adapter awaits that same method at the
@@ -61,7 +72,8 @@ cycle) -> `async_control_heating(timestamp)`; setpoint change -> `update_states`
 - Cycle scheduler: the replica of VT `cycle_scheduler.py` (switch and valve paths, receipts), exposed through the
   scheduler contract (`is_valve_mode` true for a valve).
 - Home Assistant: `hass.config` (home position, time zone, language `en`), the plugin's config entry for the
-  thermostat (options: the bench's `config` and the cell's learning start), `states.get` (none set so far); the bus,
+  thermostat (options: the bench's `config`, the cell's learning start and the hot-water option), `states.get` (the
+  two entities of a hot-water cell, none otherwise); the bus,
   VT events, persistent notifications and repair issues are recorded; translations are empty; the entity registry is
   empty (no entity platform is set up: the plugin's diagnostic sensor does not exist, `async_get_entity_id` answers
   None).
