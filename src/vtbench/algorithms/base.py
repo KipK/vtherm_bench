@@ -40,6 +40,9 @@ class AlgorithmAdapter:
             raise ValueError(f"service '{service}': unknown data keys {sorted(unknown)} "
                              f"(known: {sorted(self.services[service])})")
 
+    def check_run(self, spec) -> None:
+        """Refuse a run specification the algorithm cannot take (options that need a section of the cell)."""
+
     def dependency_packages(self) -> dict[str, str]:
         """Dependency name of the description -> top-level package it provides."""
         return {}

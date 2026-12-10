@@ -36,7 +36,14 @@ OPTIONS: dict[str, Any] = {
     "home_position": None,
     # Plugin options (keys of the plugin's DEFAULT_OPTIONS) that replace the product defaults.
     "config": {},
+    # Hot-water option of the SmartPI thermostat (None: not configured), for a cell with a ``water`` section:
+    # ``{curve: bool, emitter: radiator|floor, use_sensor: bool, heating_unavailable: bool}`` (``WATER_OPTION_KEYS``).
+    "water": None,
 }
+# Keys of the ``water`` option and their defaults (``curve`` is required).
+WATER_OPTION_KEYS: dict[str, Any] = {"curve": None, "emitter": "radiator", "use_sensor": False,
+                                     "heating_unavailable": False}
+WATER_EMITTERS = ("radiator", "floor")
 
 # Services the timed events of a cell may call, with their data keys and defaults. ``request_calibration``: the
 # calibration request of the user (the plugin's ``force_smartpi_calibration`` service, which Home Assistant routes to
@@ -68,6 +75,46 @@ B_WINDOW_FIELDS = ("t", "since_cut_s", "b_sample", "window_start_since_cut_s", "
                    "cut_monotonic")
 HOURLY_FIELDS = ("t_h", "a", "b", "deadtime_heat_s", "deadtime_cool_s", "deadtime_heat_reliable",
                  "deadtime_cool_reliable", "phase")
+
+
+def check_water_option(water: Any) -> dict | None:
+    """The ``water`` option validated and completed with its defaults (None: not configured)."""
+    if water is None:
+        return None
+    if not isinstance(water, dict):
+        raise ValueError("smartpi option water: expected a mapping (curve, emitter, use_sensor, heating_unavailable)")
+    unknown = set(water) - set(WATER_OPTION_KEYS)
+    if unknown:
+        raise ValueError(f"smartpi option water: unknown keys {sorted(unknown)} (known: {sorted(WATER_OPTION_KEYS)})")
+    if "curve" not in water:
+        raise ValueError("smartpi option water: 'curve' is required")
+    out = {**WATER_OPTION_KEYS, **water}
+    for key in ("curve", "use_sensor", "heating_unavailable"):
+        if not isinstance(out[key], bool):
+            raise ValueError(f"smartpi option water.{key}: expected true or false")
+    if out["emitter"] not in WATER_EMITTERS:
+        raise ValueError(f"smartpi option water.emitter: one of {list(WATER_EMITTERS)}")
+    return out
+
+
+def water_entry_options(water: dict, plugin_const) -> dict:
+    """The per-thermostat entry keys of the plugin that carry the ``water`` option, with the entity ids of the
+    simulated Home Assistant (``simulation/water.py``)."""
+    from ..simulation.water import HEATING_UNAVAILABLE_ENTITY, SENSOR_ENTITY
+
+    names = {"curve": "CONF_SMART_PI_WATER_CURVE", "emitter": "CONF_SMART_PI_WATER_EMITTER",
+             "use_sensor": "CONF_SMART_PI_WATER_USE_SENSOR", "sensor": "CONF_SMART_PI_WATER_SENSOR",
+             "unavailable": "CONF_SMART_PI_HEATING_UNAVAILABLE_ENTITY"}
+    missing = [n for n in names.values() if not hasattr(plugin_const, n)]
+    if missing:
+        raise ValueError(f"the arm's SmartPI has no hot-water option (no {', '.join(missing)})")
+    key = {k: getattr(plugin_const, n) for k, n in names.items()}
+    out = {key["curve"]: water["curve"], key["emitter"]: water["emitter"], key["use_sensor"]: water["use_sensor"]}
+    if water["use_sensor"]:
+        out[key["sensor"]] = SENSOR_ENTITY
+    if water["heating_unavailable"]:
+        out[key["unavailable"]] = HEATING_UNAVAILABLE_ENTITY
+    return out
 
 
 def _f(x) -> float:
@@ -459,6 +506,7 @@ class SmartPIProductHandler(SmartPIProbes, ProductHandlerDriver):
         if plugin_const.CONF_SMART_PI_LEARNING_START in config:
             raise ValueError("the learning start is set by the cell (start.learning_start), not by the plugin options")
         name = str(options["name"])
+        self._water_option = options["water"]
         # VT's own configuration entry: the switch thermostat with the SmartPI proportional function. Its minimal
         # delays are those of the actuator (none).
         entry_infos = {
@@ -470,7 +518,8 @@ class SmartPIProductHandler(SmartPIProbes, ProductHandlerDriver):
         # The plugin's configuration entry for this thermostat: the bench's plugin options and the cell's start.
         plugin_entry = SimConfigEntry(
             domain=plugin_const.DOMAIN, data={plugin_const.CONF_TARGET_VTHERM: name},
-            options={**config, plugin_const.CONF_SMART_PI_LEARNING_START: spec.start.learning_start},
+            options={**config, plugin_const.CONF_SMART_PI_LEARNING_START: spec.start.learning_start,
+                     **(water_entry_options(options["water"], plugin_const) if options["water"] else {})},
             title=name)
         position = options["home_position"]
         ProductHandlerDriver.__init__(
@@ -494,7 +543,11 @@ class SmartPIProductHandler(SmartPIProbes, ProductHandlerDriver):
             raise ValueError(f"unknown service '{service}'")
 
     def summary(self, a_true: float, b_true: float) -> dict:
-        return {**SmartPIProbes.summary(self, a_true, b_true), "runtime": self.runtime_summary()}
+        out = {**SmartPIProbes.summary(self, a_true, b_true), "runtime": self.runtime_summary()}
+        if self._water_option is not None:
+            # the published hot-water block at the end (mode, emitter, filtered water temperature, output factor)
+            out["water"] = self.algo.water.public()
+        return out
 
 
 class SmartPIAdapter(AlgorithmAdapter):
@@ -526,9 +579,16 @@ class SmartPIAdapter(AlgorithmAdapter):
         unknown = set(given) - set(OPTIONS)
         if unknown:
             raise ValueError(f"smartpi options {sorted(unknown)} are unknown (known: {sorted(OPTIONS)})")
-        return {**OPTIONS, **given}
+        out = {**OPTIONS, **given}
+        out["water"] = check_water_option(out["water"])
+        return out
+
+    def check_run(self, spec: "RunSpec") -> None:
+        if self.options(spec.algorithm_options, spec.handler)["water"] is not None and spec.water is None:
+            raise ValueError(f"cell {spec.cell}: the smartpi option water needs a water section in the cell")
 
     def create_handler(self, sim: "Simulation", spec: "RunSpec"):
+        self.check_run(spec)
         return SmartPIProductHandler(sim, spec, self.options(spec.algorithm_options, spec.handler))
 
 

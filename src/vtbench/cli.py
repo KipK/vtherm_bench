@@ -57,6 +57,7 @@ def cmd_validate(args) -> int:
             for cell in description.cells.values():
                 spec = run_spec(description, arm, cell.name, description.seeds[0])   # catalog names, options merge
                 adapter.options(spec.algorithm_options, spec.handler)
+                adapter.check_run(spec)
                 for _t, service, data in spec.events:
                     adapter.check_event(service, data)
     except ValueError as err:
