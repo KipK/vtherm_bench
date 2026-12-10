@@ -41,6 +41,8 @@ class Recorder:
         # Moves of the valve of a valve actuator (rows [t s, physical opening %, plug position %, heat share %],
         # the list of the valve command); None for a switch.
         self.valve_moves: list[list[float]] | None = None
+        # Hot-water cell: one row per plant segment, columns ``water.CHANNELS``; None without a water section.
+        self.water_rows: list[list[float]] | None = None
 
     # -- plant trace ---------------------------------------------------------------------------------------------
     def plant_point(self, t: float, air: float, setpoint: float | None, energy_step_j: float, switch_on: bool) -> None:
@@ -100,6 +102,11 @@ class Recorder:
             moves = np.asarray(self.valve_moves, dtype=np.float64).reshape(-1, 4)
             arrays.update({"valve_t": moves[:, 0], "valve_command": moves[:, 1], "valve_plug": moves[:, 2],
                            "valve_heat": moves[:, 3]})
+        if self.water_rows is not None:
+            from .water import CHANNELS
+
+            rows = np.asarray(self.water_rows, dtype=np.float64).reshape(-1, len(CHANNELS))
+            arrays.update({f"water_{name}": rows[:, i] for i, name in enumerate(CHANNELS)})
         return arrays
 
 

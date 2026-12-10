@@ -29,6 +29,11 @@ class ThermalPlant:
         self.valve_frac: float | None = None
         self.delay_line = CommandDelayLine(self.delay_s)
         self.last_step_energy_ws = 0.0
+        # Hot-water cell: factor (flow x g) on the commands delivered after the pure delay (the steady history before
+        # the start is not scaled); None: none (the delivered command is the one applied). ``last_heat_in_ws``: the
+        # heat input to the emitter of the last step (W s), only tracked with a factor.
+        self.delivery_factor: float | None = None
+        self.last_heat_in_ws = 0.0
 
     def _build(self, room: RoomSpec, emitter: EmitterSpec) -> None:
         """The matrices of the room and its emitter (the state ``x`` and the delay line are not touched)."""
@@ -159,16 +164,23 @@ class ThermalPlant:
         line.note_step_start(t0, self.command_w())
         bounds = [t0, *line.cuts(t0, t1), t1]
         energy = 0.0
+        heat_in = 0.0
         hi = self.n_heat - 1
+        factor = self.delivery_factor
         for a_t, b_t in zip(bounds, bounds[1:]):
             h = b_t - a_t
             if h <= 0.0:
                 continue
             w_d = line.delayed_command_at(a_t)
+            if factor is not None:
+                if not line.delivers_history(a_t):
+                    w_d = w_d * factor
+                heat_in += abs(w_d) * h
             xss = self.M @ np.array([w_d, outdoor, gains_w])
             z = self.Vinv @ (self.x - xss)
             e = np.exp(self.lam * h)
             energy += xss[hi] * h + float((self.V @ ((e - 1.0) / self.lam * z))[hi])
             self.x = xss + self.V @ (e * z)
         self.last_step_energy_ws = energy
+        self.last_heat_in_ws = heat_in
         self.t = t1

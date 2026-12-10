@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from ..simulation.spec import PLANT_CHANGE_FACTORS
+from ..simulation.spec import BOILER_KINDS, PLANT_CHANGE_FACTORS, WATER_EMITTERS
 
 DESCRIPTION_FILE_NAME = "bench.yaml"
 BENCH_METRICS_FILE_NAME = "metrics.py"
@@ -76,6 +76,8 @@ class CellSpec:
     events: tuple = ()
     # Timed plant changes: (hour from the start, {factor name: factor}), factors relative to the catalog plant.
     plant_changes: tuple = ()
+    # Hot-water section (validated, defaults filled: ``_water``); empty: a cell without hot water.
+    water: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -279,7 +281,7 @@ def _pilot(data: Any, arms: dict, cells: dict) -> PilotSpec:
 
 
 CELL_REQUIRED = {"plant", "emitter", "sensor", "actuator", "outdoor", "setpoint"}
-CELL_OPTIONAL = {"mode", "start", "legacy", "note", "options", "events"}
+CELL_OPTIONAL = {"mode", "start", "legacy", "note", "options", "events", "water"}
 # Option keys whose values are mappings merged key by key (bench < arm, bench < cell).
 MERGED_OPTION_KEYS = ("config",)
 
@@ -390,6 +392,65 @@ def _outdoor(where: str, data: Any) -> dict:
 LEARNING_STARTS = ("bootstrap", "direct")
 
 
+def _number(where: str, value: Any, *, above: float | None = None, at_least: float | None = None) -> float:
+    if not _is_number(value):
+        raise DescriptionError(f"{where}: expected a number")
+    if above is not None and not value > above:
+        raise DescriptionError(f"{where}: expected a number above {above:g}")
+    if at_least is not None and not value >= at_least:
+        raise DescriptionError(f"{where}: expected a number of at least {at_least:g}")
+    return float(value)
+
+
+def _on_off(where: str, value: Any) -> bool:
+    """``on`` / ``off`` (YAML reads them as booleans; the texts are accepted too)."""
+    if isinstance(value, bool):
+        return value
+    if value in ("on", "off"):
+        return value == "on"
+    raise DescriptionError(f"{where}: on or off")
+
+
+def _water(where: str, data: Any, mode: str) -> dict:
+    """The ``water`` section of a cell: a hot-water emitter fed by a boiler that pauses (``simulation/water.py``).
+    Returns the validated mapping with its defaults filled."""
+    if mode != "HEAT":
+        raise DescriptionError(f"{where}: a hot-water emitter is a HEAT cell")
+    spec = _check_keys(where, data, {"emitter", "supply_c", "cool_tau_s", "pump_during_pause", "boiler"},
+                       {"heat_lag_s", "idle_c", "sensor"})
+    if spec["emitter"] not in WATER_EMITTERS:
+        raise DescriptionError(f"{where}.emitter: one of {list(WATER_EMITTERS)}")
+    boiler = spec["boiler"]
+    if not isinstance(boiler, dict) or boiler.get("kind") not in BOILER_KINDS:
+        raise DescriptionError(f"{where}.boiler.kind: one of {list(BOILER_KINDS)}")
+    bwhere = f"{where}.boiler"
+    if boiler["kind"] == "anticycle":
+        _check_keys(bwhere, boiler, {"kind", "run_min", "lockout_min"}, set())
+        boiler_out = {"kind": "anticycle", "run_min": _number(f"{bwhere}.run_min", boiler["run_min"], above=0),
+                      "lockout_min": _number(f"{bwhere}.lockout_min", boiler["lockout_min"], above=0)}
+    else:
+        _check_keys(bwhere, boiler, {"kind", "threshold_w", "other_load_w", "activation_delay_s"}, {"min_off_s"})
+        boiler_out = {"kind": "vt_threshold",
+                      "threshold_w": _number(f"{bwhere}.threshold_w", boiler["threshold_w"], above=0),
+                      "other_load_w": _number(f"{bwhere}.other_load_w", boiler["other_load_w"], at_least=0),
+                      "activation_delay_s": _number(f"{bwhere}.activation_delay_s", boiler["activation_delay_s"],
+                                                    at_least=0),
+                      "min_off_s": _number(f"{bwhere}.min_off_s", boiler.get("min_off_s", 0.0), at_least=0)}
+    sensor = _check_keys(f"{where}.sensor", spec.get("sensor") or {}, set(), {"resolution_c", "min_interval_s"})
+    return {
+        "emitter": spec["emitter"],
+        "supply_c": _number(f"{where}.supply_c", spec["supply_c"]),
+        "heat_lag_s": _number(f"{where}.heat_lag_s", spec.get("heat_lag_s", 120.0), above=0),
+        "cool_tau_s": _number(f"{where}.cool_tau_s", spec["cool_tau_s"], above=0),
+        "idle_c": _number(f"{where}.idle_c", spec.get("idle_c", 20.0)),
+        "pump_during_pause": _on_off(f"{where}.pump_during_pause", spec["pump_during_pause"]),
+        "boiler": boiler_out,
+        "sensor": {"resolution_c": _number(f"{where}.sensor.resolution_c", sensor.get("resolution_c", 0.5), above=0),
+                   "min_interval_s": _number(f"{where}.sensor.min_interval_s", sensor.get("min_interval_s", 30.0),
+                                             at_least=0)},
+    }
+
+
 def _cell(name: str, data: Any, arm_names: set[str]) -> CellSpec:
     where = f"cells.{name}"
     _check_name(where, name)
@@ -414,8 +475,9 @@ def _cell(name: str, data: Any, arm_names: set[str]) -> CellSpec:
     legacy = _check_keys(f"{where}.legacy", spec.get("legacy") or {}, set(),
                          {"noise_stream_key", "queue_marks_h", "note"})
     services, plant_changes = _events(f"{where}.events", spec.get("events"), arm_names)
+    water = _water(f"{where}.water", spec["water"], mode) if spec.get("water") is not None else {}
     return CellSpec(name=name, plant=spec["plant"], emitter=spec["emitter"], sensor=spec["sensor"],
                     actuator=spec["actuator"], outdoor=dict(outdoor), setpoint=dict(setpoint), mode=mode,
                     start=dict(start), legacy=dict(legacy), note=str(spec.get("note", "")),
                     options=_options(f"{where}.options", spec.get("options")),
-                    events=services, plant_changes=plant_changes)
+                    events=services, plant_changes=plant_changes, water=water)

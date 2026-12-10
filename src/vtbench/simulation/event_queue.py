@@ -19,6 +19,7 @@ class Priority:
     # the debounce before the write.
     SOFTWARE = -1
     PROGRAM = 0            # setpoint changes and other programmed events of the cell
+    WATER = 0.5            # boiler state machines and tick of a hot-water cell (before the sensor sample)
     SENSOR = 1             # internal sample of the indoor sensor
     VT_CYCLE_TIMER = 1.5   # VT periodic control timer (registered at entity add, before the algorithm timer)
     ALGORITHM_TIMER = 2    # periodic recalculation timer of the algorithm handler

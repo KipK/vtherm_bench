@@ -67,3 +67,7 @@ class CommandDelayLine:
 
     def delayed_command_at(self, t: float) -> float:
         return next(v for tc, v, delay in reversed(self.changes) if tc + delay <= t)
+
+    def delivers_history(self, t: float) -> bool:
+        """The command delivered at ``t`` is the steady history before the start (no command applied has arrived)."""
+        return next(tc for tc, _v, delay in reversed(self.changes) if tc + delay <= t) == -math.inf

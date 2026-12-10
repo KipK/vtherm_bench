@@ -7,6 +7,7 @@ from ..simulation.programs import daily_setpoint_program
 from ..simulation.spec import (
     HOUR_S,
     ActuatorSpec,
+    AnticycleBoilerSpec,
     EmitterSpec,
     OutdoorProgram,
     RandomStreams,
@@ -15,6 +16,10 @@ from ..simulation.spec import (
     SensorSpec,
     ShapedValveSpec,
     StartSpec,
+    VtThresholdBoilerSpec,
+    WaterRunSpec,
+    WaterSensorSpec,
+    WaterSpec,
 )
 from .schema import BenchDescription, CellSpec, DescriptionError, merge_options
 
@@ -125,6 +130,16 @@ def _outdoor(program: dict) -> OutdoorProgram:
                           steps=tuple((float(x["from_h"]) * HOUR_S, float(x["c"])) for x in program["steps"]))
 
 
+def _water(data: dict) -> WaterSpec:
+    boiler = dict(data["boiler"])
+    kind = boiler.pop("kind")
+    return WaterSpec(
+        emitter=data["emitter"], supply_c=data["supply_c"], heat_lag_s=data["heat_lag_s"],
+        cool_tau_s=data["cool_tau_s"], idle_c=data["idle_c"], pump_during_pause=data["pump_during_pause"],
+        boiler=AnticycleBoilerSpec(**boiler) if kind == "anticycle" else VtThresholdBoilerSpec(**boiler),
+        sensor=WaterSensorSpec(**data["sensor"]))
+
+
 def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
              duration_h: float | None = None) -> RunSpec:
     if arm not in description.arms:
@@ -141,7 +156,8 @@ def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
     streams = RandomStreams()
     if "noise_stream_key" in cell.legacy:
         streams = RandomStreams(noise_key_template=str(cell.legacy["noise_stream_key"]))
-    return RunSpec(
+    water = {"water": _water(cell.water)} if cell.water else {}
+    return (WaterRunSpec if water else RunSpec)(
         arm=arm, cell=cell_name, seed=int(seed), duration_s=duration_s, mode=cell.mode,
         room=_room(cell.plant), emitter=_emitter(cell.emitter), sensor=_sensor(cell.sensor),
         actuator=_actuator(cell.actuator),
@@ -160,4 +176,5 @@ def run_spec(description: BenchDescription, arm: str, cell_name: str, seed: int,
         # No timed event restarts Home Assistant yet (restart events come with the benches that need them): nothing
         # reads a store back during a run, so its writes are counted, not materialised.
         materialise_store_writes=False,
+        **water,
     )

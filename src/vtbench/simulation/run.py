@@ -27,6 +27,7 @@ from .timed_events import PLANT_CHANGE, QUEUE_MARK, SERVICE, SETPOINT, schedule_
 from .vt_replica.cycle_scheduler import CycleScheduler, ValveCycleScheduler
 from .vt_replica.thermostat import VtThermostat
 from .vt_replica.valve import VALVE_LATER, ValveCommand
+from .water import WATER_EVENT, WATER_TICK, WaterSystem
 
 ACTUATOR_KINDS = ("switch", "valve")
 
@@ -54,6 +55,10 @@ class Simulation:
         self.scheduler: CycleScheduler | None = None
         self.valve: ValveCommand | None = None
         self.truth_timeline: list[list[float]] = []    # [t s, a, b, emitter first moment s]
+        # Hot-water cell (``water`` section): the boiler, the entities and the factor on the delivered heat.
+        self.water: WaterSystem | None = None if spec.water is None else WaterSystem(self, spec.water)
+        if self.water is not None:
+            self.recorder.water_rows = self.water.rows
 
     # -- plant -----------------------------------------------------------------------------------------------------
     def advance_plant(self, t: float) -> None:
@@ -61,12 +66,17 @@ class Simulation:
         t0 = plant.t
         command = abs(plant.command_w())
         sampling_s = self.sensor.sampling_s
+        water = self.water
         while plant.t < t - 1e-12:
             seg_end = min(t, plant.t + sampling_s)
             dt = seg_end - plant.t
             mid = plant.t + dt / 2.0
+            if water is not None:
+                plant.delivery_factor, flow, g = water.factor(plant.t, seg_end, plant.air)
             plant.step(dt, self.outdoor(mid), self.gains(mid))
             plant.t = seg_end
+            if water is not None:
+                water.record_segment(seg_end, water.vt_command(), flow, g, plant.last_heat_in_ws, dt)
         self.recorder.plant_point(plant.t, plant.air, self.thermostat.target, command * (plant.t - t0), plant.heating)
 
     def _note_truth(self, t: float) -> None:
@@ -96,6 +106,8 @@ class Simulation:
         self.plant.switch_on = False
         self._note_truth(0.0)
         handler = self.handler = self.adapter.create_handler(self, spec)
+        if self.water is not None:
+            self.water.start()
         heat, cool, off = handler.hvac_modes
         thermostat = self.thermostat = VtThermostat(
             self, self.sensor, self.outdoor_reading, heat if spec.sign > 0 else cool, off)
@@ -118,6 +130,8 @@ class Simulation:
             scheduler = self.scheduler = CycleScheduler(self, spec.actuator.cycle_min, off)
         thermostat.scheduler = scheduler
         handler.attach(thermostat, scheduler)
+        if self.water is not None:
+            self.after_event_hooks.append(self.water.after_event)
         self._after_event()
         thermostat.publish(0.0, self.sensor.quantise(self.plant.air))
         thermostat.ext_value = self.outdoor_reading(self.outdoor(0.0))
@@ -170,6 +184,10 @@ class Simulation:
                 self._note_truth(t)
             elif kind == QUEUE_MARK:
                 pass
+            elif kind == WATER_EVENT:
+                self.water.on_event(t, data)
+            elif kind == WATER_TICK:
+                self.water.on_tick(t)
             else:  # pragma: no cover
                 raise ValueError(f"unknown event kind '{kind}'")
             self._after_event()
@@ -177,6 +195,7 @@ class Simulation:
     def _record(self, cpu: float, wall: float) -> dict:
         spec = self.spec
         a_true, b_true = self.plant.model_truth()
+        water = {} if self.water is None else {"water": self.water.record()}
         return {
             "run": spec.run_id, "arm": spec.arm, "cell": spec.cell, "seed": spec.seed,
             "spec": asdict(spec),
@@ -191,4 +210,5 @@ class Simulation:
             "algorithm": self.handler.summary(a_true, b_true),
             "probes": self.recorder.probes,
             "cpu_s": round(cpu, 1), "wall_s": round(wall, 1),
+            **water,
         }
