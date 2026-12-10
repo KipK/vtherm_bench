@@ -59,6 +59,8 @@ CALC_FIELDS = (
     # learning start, pulses, calibration, response model (published)
     "phase", "start_pulse_step", "calibration_state", "pulses_done", "calibration_pulses", "values_kept",
     "a_history_len", "dead_time_s", "response_time_constant_s", "emitter_lag_s", "response_model_published",
+    # hot-water option (published live.water; NaN when the arm's SmartPI has no water block)
+    "water_factor", "water_temp_filtered",
 )
 # Published phases of the learning stage (the first model is not published): the bootstrap's and the direct start's.
 LEARNING_STAGE_PHASES = ("Hysteresis", "Learning")
@@ -325,8 +327,14 @@ class SmartPIProbes:
             rec.code("deadband_p_mode", str(p("feedforward.deadband_p_mode"))), float(p("learning.emea_samples_b")),
             float(internal(algo, "b_windows_seen", arm, -1)), float(internal(algo, "b_windows_dropped", arm, -1)),
             float(len(internal(algo, "b_held", arm, []))), float(p("learning.accepted_updates_b")),
-            *self._start_values(d),
+            *self._start_values(d), *self._water_values(d),
         ])
+
+    @staticmethod
+    def _water_values(d: dict) -> list[float]:
+        """The heat output factor in force and the filtered water temperature (published ``water`` block)."""
+        water = d.get("water") or {}
+        return [_f(water.get("heat_output_factor")), _f(water.get("water_temperature"))]
 
     def _start_values(self, d: dict) -> list[float]:
         """The learning start, pulse, calibration and response model values of a calculation row (published), and
